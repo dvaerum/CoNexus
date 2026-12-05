@@ -11,8 +11,8 @@
   # (2026-09-04): finer-grained incremental build caching as the
   # workspace grows toward the full migration's eventual size. No
   # existing Rust-Nix precedent anywhere in this org's flakes to
-  # follow — `aoe-bridge/` (this repo's other Rust crate) is built via
-  # bare `cargo build`, not packaged by this flake at all.
+  # follow. `aoe-bridge/` (this repo's other Rust crate) is packaged by
+  # nix/aoe-bridge.nix with the same crane setup.
   inputs.crane.url = "github:ipetkov/crane";
 
   outputs = { self, nixpkgs, crane, ... }:
@@ -55,6 +55,13 @@
       # Parallel package set for the rust/ Cargo workspace; see
       # nix/conexus.nix for the per-derivation rationale.
       conexusPkgs = import ./nix/conexus.nix {
+        inherit pkgs lib;
+        src = self;
+        craneLib = crane.mkLib pkgs;
+      };
+
+      # AoE plugin for the conexus delivery bridge; see nix/aoe-bridge.nix.
+      aoeBridgePkgs = import ./nix/aoe-bridge.nix {
         inherit pkgs lib;
         src = self;
         craneLib = crane.mkLib pkgs;
@@ -190,6 +197,9 @@
         # buildable/cacheable like every other CoNexus binary.
         conexus-daemon-agent = conexusPkgs.conexusDaemonAgent;
         conexus-daemon-agent-wrapper = conexusPkgs.conexusDaemonAgentWrapper;
+
+        aoe-bridge-plugin = aoeBridgePkgs.pluginTree;
+        aoe-bridge-worker = aoeBridgePkgs.worker;
 
         vm = vmMulti;
         vm-multi = vmMulti;
