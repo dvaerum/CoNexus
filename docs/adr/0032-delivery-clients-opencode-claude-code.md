@@ -35,8 +35,10 @@ unless marked otherwise.
   session no longer exists.
 - A session is OWNER, OTHER (claim held elsewhere), UNCLAIMED (config, no claim) or FREE (no config).
   Child and subagent sessions count as OTHER in v1. A token already held by another session is rejected.
-- Tokens are **pasted** (no minting in v1), stored as plain text in the plugin's `ctx.storage`, keyed by
-  project. No environment variable and no token-file path. OpenCode has no encrypted store (its own
+- The user pastes the project's **MCP URL** (`<base>/mcp/<project>`, the same URL as in `.mcp.json`); the
+  delivery API base `<base>/api/<project>` is derived from it. One value to type, no separate endpoint.
+- Tokens are **pasted** (no minting in v1), stored as plain text in the plugin's `ctx.storage`, one store per
+  location (folder), so plugin instances never open each other's streams. No environment variable and no token-file path. OpenCode has no encrypted store (its own
   credential store is equally plain and returns secrets over its API), so there is no better home and no
   warning is shown.
 
@@ -56,8 +58,10 @@ unless marked otherwise.
      `Error` rejects the call and the model receives that text, e.g. "CoNexus is held by another
      session in this folder. Run /conexus-connect there, or take over."
   Match on the inner event's tool name (prefix = the registered server name), not on the outer code.
-- Proxy tools must not reuse the native tool names (`conexus_<tool>` is the native MCP name); they use
-  a distinct namespace and the same hide/block pair.
+- Native MCP tools are `conexus_<tool>`; session-scope proxy tools are `cnx_<tool>`. The prefixes cannot
+  match each other, and each is allowed only for its view: the folder's owner may call `conexus_*`, a
+  session-scope session may call `cnx_*`, and each is rejected for everyone else with a one-line reason.
+  The same pair of layers (catalog line, `execute.before`) applies to both.
 
 ### 3. Connect flow: TUI-only in v1
 
@@ -65,8 +69,11 @@ unless marked otherwise.
   using the TUI dialogs (`ui.dialog.prompt|select|confirm`). Input goes to the server part through
   **plugin RPC** (`context.client.rpc(...)`). The token never enters the session transcript; the dialog
   shows it unmasked because no mask option exists.
-- In web and desktop the server part registers `/conexus-connect` as a stub that replies "connect from
-  the TUI". Everything after connecting (tools, blocking, delivery, status) works in every client.
+- `/conexus-connect` is one server command in every client. It emits an RPC event
+  (`connectRequested`) to the TUI parts and waits 1.5 s for a TUI showing that session to take it
+  (`connectHandled`); if none does (web, desktop), it posts a note "connect from the TUI" with
+  `resume:false`. This avoids a second, duplicate slash entry in the TUI. Everything after connecting
+  (tools, blocking, delivery, status) works in every client.
 - **Why not forms.** A form created by the plugin API (`ctx.session.form`, only in 2.4.5+) is stored
   and can be answered, but its `form.created` event has no `location`, so no client shows it live
   (web: only after a reload; TUI: only after another form is dismissed). This is upstream
@@ -141,6 +148,7 @@ change (ADR-0029). npm publishing is later.
 | `ctx.storage` and the credential store are plaintext rows in `opencode.db` | marker string found in the file |
 | TUI: slash command, `ui.dialog.prompt`, sidebar slot (`props.sessionID`), `ui.router.current()`, RPC to server part | 2.4.1 and 2.4.6 |
 | Plugin-created forms lack `location` on `form.created`; REST-created forms render live | event stream compared; web and TUI |
+| End to end with the real plugin and a fake CoNexus: wizard, native MCP with the token, stream, status and `attached` heartbeat, frame text reaching the model, idle-and-unattached frames dropped, other sessions blocked with the catalog line hidden, session delete releasing the claim (`dead` posted, stream closed) | 2.4.6 |
 | Desktop: runs via `appimage-run` with `--no-sandbox --ozone-platform=wayland --disable-gpu --disable-features=WaylandWpColorManagerV1`; server part loads | 2.4.6 AppImage in an isolated session |
 
 Still to verify during implementation: the real CoNexus tool list under Code Mode, proxy-tool
