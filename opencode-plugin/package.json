@@ -1,0 +1,11 @@
+{
+  "name": "opencode-conexus",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenCode plugin: wires the CoNexus MCP tools and the ADR-0021 delivery channel into a session (ADR-0032).",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test \"src/**/*.test.ts\""
+  }
+}
