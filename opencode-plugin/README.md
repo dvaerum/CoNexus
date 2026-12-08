@@ -1,0 +1,68 @@
+# opencode-conexus
+
+OpenCode plugin that connects a session to CoNexus: the MCP tools and the
+[ADR-0021](../docs/adr/0021-delivery-transport.md) delivery channel from one
+command. Design and verification: [ADR-0032](../docs/adr/0032-delivery-clients-opencode-claude-code.md).
+
+## Install
+
+The flake exposes the plugin as `packages.<system>.opencode-plugin`: the runtime
+TypeScript (`package.json` and `src/`), which OpenCode loads as-is. Add the
+store path, or a checkout of this directory, to `plugins` in `opencode.json`:
+
+```jsonc
+{ "plugins": ["/nix/store/…-opencode-plugin"] }
+```
+
+Needs OpenCode v2 (tested on 2.4.1 and 2.4.6). Restart OpenCode after changing
+the plugin set; a long-running session keeps the plugins it started with.
+
+## Use
+
+In the **TUI**, open a session and run `/conexus-connect`.
+
+| Session state | Menu |
+|---|---|
+| not connected | scope (this folder / this session only), project MCP URL, agent token, wake-when-unattached |
+| connected | test connection, change URL and token, change wake option, disconnect |
+| folder held by another session | take over, connect this session separately |
+| folder configured, nobody holds it | claim for this session, remove the connection |
+
+- **MCP URL**: the project's MCP URL as in `.mcp.json`, `<base>/mcp/<project>`.
+  The delivery channel `<base>/api/<project>` is derived from it.
+- **This folder**: one agent for every session in the folder, held by one
+  session at a time. The folder's native `conexus_*` tools are visible only to
+  the holder; other sessions are told who holds the folder.
+- **This session only**: the session has its own agent and token, with
+  `cnx_*` tools that call CoNexus with that token.
+- **Wake when unattached** (default off): when off, CoNexus does not wake an
+  idle session that no TUI is attached to; it waits until you open the session.
+- The token is stored as plain text in OpenCode's plugin storage (OpenCode has
+  no encrypted store). It is typed in the TUI only and never enters a session
+  transcript.
+
+In the web and desktop clients `/conexus-connect` only tells you to connect from
+the TUI (plugin-created forms are not shown live there, upstream
+anomalyco/opencode#59759). Everything after connecting works in every client.
+
+## Development
+
+Pure TypeScript run with Node's own type stripping, no dependencies:
+
+```sh
+npm test      # node --test "src/**/*.test.ts"
+```
+
+`bash nix/tests/checks/opencode-plugin.sh` (from the repo root) builds the flake
+package and runs the same tests under the flake's Node.
+
+| File | Role |
+|---|---|
+| `state.ts` | directory CONFIG vs CLAIM, session scope, takeover, release (pure) |
+| `block.ts` | per-view tool-call decision and the Code Mode catalog strip (pure) |
+| `delivery.ts` | SSE parser, reconnecting stream, status POST, drop rule |
+| `endpoints.ts` | MCP URL to delivery API base |
+| `manager.ts` | connection runtime over injected ports |
+| `mcp.ts` | minimal MCP client for the session-scope proxy tools |
+| `wizard.ts`, `handoff.ts` | the `/conexus-connect` dialogs and the TUI hand-off (pure) |
+| `index.ts`, `tui.ts`, `rpc.ts` | OpenCode server part, TUI part and their RPC contract |
