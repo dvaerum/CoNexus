@@ -24,8 +24,8 @@ import {
 export type Ports = {
   load(): Promise<Store | undefined>
   save(store: Store): Promise<void>
-  /** IDs of sessions that still exist (for reconcile after a restart). */
-  listSessions(): Promise<ReadonlySet<string>>
+  /** Which of these sessions still exist (for reconcile after a restart); asked per id, never a paged list. */
+  existing(ids: ReadonlySet<string>): Promise<ReadonlySet<string>>
   /** Put frame text into a session (steer if it is running). */
   deliver(sessionID: string, text: string): Promise<void>
   log(level: "info" | "warn" | "error", message: string): void
@@ -81,7 +81,11 @@ export class Manager {
 
   async start(): Promise<void> {
     const loaded = (await this.ports.load()) ?? emptyStore()
-    const live = await this.ports.listSessions()
+    const referenced = new Set<string>([
+      ...Object.values(loaded.dirs).flatMap((d) => (d.claim ? [d.claim] : [])),
+      ...Object.keys(loaded.sessions),
+    ])
+    const live = referenced.size > 0 ? await this.ports.existing(referenced) : new Set<string>()
     this.store = reconcile(loaded, live)
     if (JSON.stringify(this.store) !== JSON.stringify(loaded)) await this.ports.save(this.store)
     await this.sync()

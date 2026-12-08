@@ -23,7 +23,7 @@ async function fakeConexus(): Promise<FakeConexus> {
       res.write(": hello\n\n")
       const s = { token, res, closed: false }
       streams.push(s)
-      req.on("close", () => (s.closed = true))
+      res.on("close", () => (s.closed = true))
       return
     }
     if (req.url === "/conexus/api/proj/delivery/status" && req.method === "POST") {
@@ -74,7 +74,7 @@ async function harness(opts: { initial?: Store; live?: string[]; ttl?: number } 
   const ports: Ports = {
     load: async () => opts.initial ?? emptyStore(),
     save: async (s) => void saved.push(s),
-    listSessions: async () => live,
+    existing: async (ids) => new Set([...ids].filter((i) => live.has(i))),
     deliver: async (sessionID, text) => void delivered.push({ sessionID, text }),
     log: (_l, msg) => void logs.push(msg),
   }
@@ -300,7 +300,7 @@ test("start() reconciles a persisted store: dead sessions lose their claim, live
   const h2Ports: Ports = {
     load: async () => real,
     save: async (s) => void h.saved.push(s),
-    listSessions: async () => new Set(["S1"]),
+    existing: async (ids) => new Set([...ids].filter((i) => i === "S1")),
     deliver: async () => {},
     log: () => {},
   }
@@ -378,5 +378,26 @@ test("test reports a session that is not connected", async () => {
   assert.match(r.detail, /not connected/i)
   await h.m.stop()
   await h.fc.close()
+})
+
+test("start() asks only about the sessions the store refers to", async () => {
+  const asked: string[][] = []
+  const store: Store = {
+    dirs: { [D]: { config: { endpoint: "http://127.0.0.1:1/conexus/mcp/proj", token: "t1", wakeUnattached: true }, claim: "S1" } },
+    sessions: { S7: { config: { endpoint: "http://127.0.0.1:1/conexus/mcp/proj", token: "t7", wakeUnattached: true } } },
+  }
+  const m = new Manager(
+    {
+      load: async () => store,
+      save: async () => {},
+      existing: async (ids) => (asked.push([...ids].sort()), new Set(ids)),
+      deliver: async () => {},
+      log: () => {},
+    },
+    { heartbeatMs: 1000, attachedTtlMs: 100, minDelayMs: 5, maxDelayMs: 20 },
+  )
+  await m.start()
+  assert.deepEqual(asked, [["S1", "S7"]])
+  await m.stop()
 })
 

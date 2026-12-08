@@ -7,5 +7,10 @@
   "license": "MIT",
   "scripts": {
     "test": "node --test \"src/**/*.test.ts\""
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.ts",
+    "./rpc": "./src/rpc.ts"
   }
 }
