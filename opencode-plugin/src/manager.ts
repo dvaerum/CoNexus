@@ -1,0 +1,287 @@
+// Connection runtime (ADR-0032 §1, §4). Owns one delivery stream per claimed
+// connection, reports status, applies the plugin-side drop rule and releases
+// connections when sessions go away. All OpenCode access goes through `Ports`,
+// so this is tested against a real fake CoNexus server with no OpenCode.
+import { deriveEndpoints } from "./endpoints.ts"
+import { acceptFrame, connectStream, postStatus } from "./delivery.ts"
+import {
+  canUseTools,
+  claimFree,
+  connectDirectory,
+  connectSession,
+  disconnect as stateDisconnect,
+  emptyStore,
+  onSessionRemoved as stateSessionRemoved,
+  reconcile,
+  takeOver as stateTakeOver,
+  tokenHolder,
+  viewOf,
+  type Config,
+  type Store,
+  type View,
+} from "./state.ts"
+
+export type Ports = {
+  load(): Promise<Store | undefined>
+  save(store: Store): Promise<void>
+  /** IDs of sessions that still exist (for reconcile after a restart). */
+  listSessions(): Promise<ReadonlySet<string>>
+  /** Put frame text into a session (steer if it is running). */
+  deliver(sessionID: string, text: string): Promise<void>
+  log(level: "info" | "warn" | "error", message: string): void
+}
+
+export type Options = {
+  /** How often status is re-posted; the server expires `attached` after its own TTL (45 s). */
+  heartbeatMs: number
+  /** How long a TUI heartbeat keeps a session "attached". */
+  attachedTtlMs: number
+  minDelayMs?: number
+  maxDelayMs?: number
+}
+
+export type Result = { ok: true } | { ok: false; error: string }
+export type ConnectInput = {
+  dir: string
+  sessionID: string
+  scope: "directory" | "session"
+  mcpUrl: string
+  token: string
+  wakeUnattached: boolean
+}
+
+type Conn = {
+  key: string
+  api: string
+  token: string
+  wake: boolean
+  target: string
+  abort: AbortController
+  working: boolean
+  attachedAt: number
+  timer: ReturnType<typeof setInterval>
+  stream: Promise<void>
+}
+
+const fail = (error: string): Result => ({ ok: false, error })
+
+export class Manager {
+  private store: Store = emptyStore()
+  private conns = new Map<string, Conn>()
+
+  private ports: Ports
+  private opts: Options
+
+  constructor(ports: Ports, opts: Options) {
+    this.ports = ports
+    this.opts = opts
+  }
+
+  async start(): Promise<void> {
+    const loaded = (await this.ports.load()) ?? emptyStore()
+    const live = await this.ports.listSessions()
+    this.store = reconcile(loaded, live)
+    if (JSON.stringify(this.store) !== JSON.stringify(loaded)) await this.ports.save(this.store)
+    await this.sync()
+  }
+
+  async stop(): Promise<void> {
+    // Plugin unload: close streams but do not post `dead`, the session is not ending (ADR-0021).
+    for (const c of this.conns.values()) this.halt(c)
+    await Promise.all([...this.conns.values()].map((c) => c.stream))
+    this.conns.clear()
+  }
+
+  snapshot(): Store {
+    return this.store
+  }
+  viewOf(dir: string, sessionID: string): View {
+    return viewOf(this.store, dir, sessionID)
+  }
+  canUseTools(dir: string, sessionID: string): boolean {
+    return canUseTools(this.store, dir, sessionID)
+  }
+
+  async connect(i: ConnectInput): Promise<Result> {
+    const token = i.token.trim()
+    if (!token) return fail("A token is required.")
+    const ep = deriveEndpoints(i.mcpUrl)
+    if (!ep.ok) return fail(ep.error)
+    const holder = tokenHolder(this.store, token)
+    const isSelf =
+      holder !== undefined &&
+      ((i.scope === "directory" && holder.kind === "directory" && holder.dir === i.dir) ||
+        (i.scope === "session" && holder.kind === "session" && holder.sessionID === i.sessionID))
+    if (holder && !isSelf) {
+      return fail(
+        "This token is already held by another connection. CoNexus allows one live holder per token; use a different agent's token or disconnect the other connection first.",
+      )
+    }
+    const config: Config = { endpoint: ep.mcp, token, wakeUnattached: i.wakeUnattached }
+    this.store =
+      i.scope === "directory" ? connectDirectory(this.store, i.dir, i.sessionID, config) : connectSession(this.store, i.sessionID, config)
+    await this.persist()
+    return { ok: true }
+  }
+
+  async disconnect(i: { dir: string; sessionID: string }): Promise<Result> {
+    this.store = stateDisconnect(this.store, i.dir, i.sessionID)
+    await this.persist()
+    return { ok: true }
+  }
+
+  async takeOver(i: { dir: string; sessionID: string }): Promise<Result> {
+    if (!this.store.dirs[i.dir]) return fail("This folder is not connected.")
+    this.store = stateTakeOver(this.store, i.dir, i.sessionID)
+    await this.persist()
+    return { ok: true }
+  }
+
+  async claim(i: { dir: string; sessionID: string }): Promise<Result> {
+    const d = this.store.dirs[i.dir]
+    if (!d) return fail("This folder is not connected.")
+    if (d.claim !== undefined) return fail("This folder is held by another session; take over instead.")
+    this.store = claimFree(this.store, i.dir, i.sessionID)
+    await this.persist()
+    return { ok: true }
+  }
+
+  async onSessionRemoved(sessionID: string): Promise<void> {
+    const next = stateSessionRemoved(this.store, sessionID)
+    if (next === this.store) return
+    this.store = next
+    await this.persist()
+  }
+
+  /** Called from session execution events. */
+  setWorking(sessionID: string, working: boolean): void {
+    for (const c of this.conns.values()) {
+      if (c.target !== sessionID || c.working === working) continue
+      c.working = working
+      void this.post(c)
+    }
+  }
+
+  /** Called from the TUI heartbeat; only the connection's target session counts. */
+  heartbeat(sessionID: string, attached: boolean): void {
+    for (const c of this.conns.values()) {
+      if (c.target !== sessionID) continue
+      const was = this.isAttached(c)
+      c.attachedAt = attached ? Date.now() : 0
+      if (was !== attached) void this.post(c)
+    }
+  }
+
+  // ── internals ───────────────────────────────────────────────────────
+  private async persist(): Promise<void> {
+    await this.ports.save(this.store)
+    await this.sync()
+  }
+
+  private desired(): Map<string, { config: Config; target: string }> {
+    const out = new Map<string, { config: Config; target: string }>()
+    for (const [dir, d] of Object.entries(this.store.dirs)) {
+      if (d.claim !== undefined) out.set(`dir:${dir}`, { config: d.config, target: d.claim })
+    }
+    for (const [id, r] of Object.entries(this.store.sessions)) out.set(`session:${id}`, { config: r.config, target: id })
+    return out
+  }
+
+  private async sync(): Promise<void> {
+    const want = this.desired()
+    const stopping: Promise<void>[] = []
+    for (const [key, c] of [...this.conns]) {
+      const w = want.get(key)
+      const api = w ? deriveEndpoints(w.config.endpoint) : undefined
+      const sameTarget = w && api?.ok && api.api === c.api && w.config.token === c.token
+      if (!w || !sameTarget) {
+        this.conns.delete(key)
+        stopping.push(this.close(c))
+      } else {
+        c.target = w.target
+        c.wake = w.config.wakeUnattached
+      }
+    }
+    await Promise.all(stopping)
+    for (const [key, w] of want) {
+      if (this.conns.has(key)) continue
+      const ep = deriveEndpoints(w.config.endpoint)
+      if (!ep.ok) {
+        this.ports.log("error", `stored endpoint for ${key} is invalid: ${ep.error}`)
+        continue
+      }
+      this.open(key, ep.api, w.config, w.target)
+    }
+  }
+
+  private open(key: string, api: string, config: Config, target: string): void {
+    const abort = new AbortController()
+    const c: Conn = {
+      key,
+      api,
+      token: config.token,
+      wake: config.wakeUnattached,
+      target,
+      abort,
+      working: false,
+      attachedAt: 0,
+      timer: setInterval(() => void this.post(c), this.opts.heartbeatMs),
+      stream: Promise.resolve(),
+    }
+    c.timer.unref?.()
+    this.conns.set(key, c)
+    void this.post(c)
+    c.stream = connectStream({
+      endpoint: api,
+      token: config.token,
+      signal: abort.signal,
+      minDelayMs: this.opts.minDelayMs,
+      maxDelayMs: this.opts.maxDelayMs,
+      onOpen: () => void this.post(c),
+      onError: (m) => this.ports.log("warn", m),
+      onFrame: (f) => this.onFrame(c, f),
+    })
+  }
+
+  private onFrame(c: Conn, frame: any): void {
+    const text =
+      typeof frame?.text === "string" && frame.text.trim() !== ""
+        ? frame.text
+        : `[conexus delivery] ${String(frame?.reason ?? "update")}: check your CoNexus tools.`
+    const state = { attached: this.isAttached(c), wakeUnattached: c.wake, working: c.working }
+    if (!acceptFrame(state)) {
+      this.ports.log("info", "dropped a frame: session is idle, no UI attached and wakeUnattached is off")
+      void this.post(c) // tell CoNexus so it stops sending until a UI attaches
+      return
+    }
+    this.ports.deliver(c.target, text).catch((e) => this.ports.log("error", `delivery to ${c.target} failed: ${(e as Error).message}`))
+  }
+
+  private isAttached(c: Conn): boolean {
+    return c.attachedAt > 0 && Date.now() - c.attachedAt < this.opts.attachedTtlMs
+  }
+
+  private post(c: Conn, status?: "working" | "idle" | "dormant" | "dead"): Promise<unknown> {
+    return postStatus({
+      endpoint: c.api,
+      token: c.token,
+      status: status ?? (c.working ? "working" : "idle"),
+      wakeUnattached: c.wake,
+      attached: this.isAttached(c),
+    }).then((r) => {
+      if (!r.ok) this.ports.log("warn", `status POST to ${c.api} failed (${r.httpStatus || "unreachable"})`)
+    })
+  }
+
+  private halt(c: Conn): void {
+    clearInterval(c.timer)
+    c.abort.abort()
+  }
+
+  /** End of a connection (disconnect, claim released): tell CoNexus it is dead, then close. */
+  private async close(c: Conn): Promise<void> {
+    this.halt(c)
+    await c.stream
+    await this.post(c, "dead")
+  }
+}
