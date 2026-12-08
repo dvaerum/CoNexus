@@ -149,8 +149,8 @@ change (ADR-0029). npm publishing is later.
 | TUI: slash command, `ui.dialog.prompt`, sidebar slot (`props.sessionID`), `ui.router.current()`, RPC to server part | 2.4.1 and 2.4.6 |
 | Plugin-created forms lack `location` on `form.created`; REST-created forms render live | event stream compared; web and TUI |
 | End to end with the real plugin and a fake CoNexus: wizard, native MCP with the token, stream, status and `attached` heartbeat, frame text reaching the model, idle-and-unattached frames dropped, other sessions blocked with the catalog line hidden, session delete releasing the claim (`dead` posted, stream closed) | 2.4.6 |
+| Against the real router and backend (throwaway project, real `rmcp` endpoint): the plugin's MCP client lists all 31 tools; OpenCode's own MCP client connects; the owner calls a real tool through Code Mode, another session is blocked; the status POST accepts and echoes `wake_unattached`/`attached`; the real scheduler pushes a frame with the server-rendered `text`, holds it for 20 s while `attached:false` and `wake_unattached:false`, and sends it within one tick of attaching | 2.4.6, `conexus-router`/`conexus-backend` from this branch |
 | Desktop: runs via `appimage-run` with `--no-sandbox --ozone-platform=wayland --disable-gpu --disable-features=WaylandWpColorManagerV1`; server part loads | 2.4.6 AppImage in an isolated session |
 
-Still to verify during implementation: the real CoNexus tool list under Code Mode, proxy-tool
-namespacing next to the native server, and a `search()`-then-call path being rejected by the inner-event
-hook (expected: the inner event is the same).
+Not verified: a `search()`-then-call path being rejected by the inner-event hook (expected: the inner
+event is the same), the desktop GUI part, and plugin behaviour on OpenCode 2.2.x.
