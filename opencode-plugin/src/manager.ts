@@ -64,6 +64,8 @@ type Conn = {
 }
 
 const fail = (error: string): Result => ({ ok: false, error })
+const HELD_TOKEN =
+  "This token is already held by another connection. CoNexus allows one live holder per token; use a different agent's token or disconnect the other connection first."
 
 export class Manager {
   private store: Store = emptyStore()
@@ -113,15 +115,60 @@ export class Manager {
       ((i.scope === "directory" && holder.kind === "directory" && holder.dir === i.dir) ||
         (i.scope === "session" && holder.kind === "session" && holder.sessionID === i.sessionID))
     if (holder && !isSelf) {
-      return fail(
-        "This token is already held by another connection. CoNexus allows one live holder per token; use a different agent's token or disconnect the other connection first.",
-      )
+      return fail(HELD_TOKEN)
     }
     const config: Config = { endpoint: ep.mcp, token, wakeUnattached: i.wakeUnattached }
     this.store =
       i.scope === "directory" ? connectDirectory(this.store, i.dir, i.sessionID, config) : connectSession(this.store, i.sessionID, config)
     await this.persist()
     return { ok: true }
+  }
+
+  /**
+   * Change the URL, the token or `wakeUnattached` of the connection this session sees (its own
+   * session-scope connection, or the folder's directory connection) without re-sending the other
+   * secrets. Fields left out keep their value.
+   */
+  async update(i: { dir: string; sessionID: string; mcpUrl?: string; token?: string; wakeUnattached?: boolean }): Promise<Result> {
+    const view = viewOf(this.store, i.dir, i.sessionID)
+    const cur =
+      view === "session" ? this.store.sessions[i.sessionID]?.config : view === "owner" ? this.store.dirs[i.dir]?.config : undefined
+    if (!cur) return fail("This session has no CoNexus connection to change.")
+    const token = (i.token ?? cur.token).trim()
+    if (!token) return fail("A token is required.")
+    const ep = deriveEndpoints(i.mcpUrl ?? cur.endpoint)
+    if (!ep.ok) return fail(ep.error)
+    const holder = tokenHolder(this.store, token)
+    const isSelf =
+      holder !== undefined &&
+      ((view === "owner" && holder.kind === "directory" && holder.dir === i.dir) ||
+        (view === "session" && holder.kind === "session" && holder.sessionID === i.sessionID))
+    if (holder && !isSelf) return fail(HELD_TOKEN)
+    const config: Config = { endpoint: ep.mcp, token, wakeUnattached: i.wakeUnattached ?? cur.wakeUnattached }
+    this.store =
+      view === "session"
+        ? connectSession(this.store, i.sessionID, config)
+        : connectDirectory(this.store, i.dir, this.store.dirs[i.dir]!.claim!, config)
+    await this.persist()
+    return { ok: true }
+  }
+
+  /** Post the status now and report what CoNexus answered, for the "Test connection" menu item. */
+  async test(i: { dir: string; sessionID: string }): Promise<{ ok: boolean; detail: string }> {
+    const view = viewOf(this.store, i.dir, i.sessionID)
+    const c = this.conns.get(view === "session" ? `session:${i.sessionID}` : view === "owner" ? `dir:${i.dir}` : "")
+    if (!c) return { ok: false, detail: "This session is not connected to CoNexus." }
+    const r = await postStatus({
+      endpoint: c.api,
+      token: c.token,
+      status: c.working ? "working" : "idle",
+      wakeUnattached: c.wake,
+      attached: this.isAttached(c),
+    })
+    if (r.ok) return { ok: true, detail: `CoNexus answered HTTP ${r.httpStatus}.` }
+    if (r.httpStatus === 401 || r.httpStatus === 403) return { ok: false, detail: `CoNexus rejected the token (HTTP ${r.httpStatus}).` }
+    if (r.httpStatus === 0) return { ok: false, detail: "CoNexus is unreachable at that URL." }
+    return { ok: false, detail: `CoNexus answered HTTP ${r.httpStatus}.` }
   }
 
   async disconnect(i: { dir: string; sessionID: string }): Promise<Result> {
