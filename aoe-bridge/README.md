@@ -30,10 +30,13 @@ knowledge of AoE; the dependency points from the runtime into conexus.
    reconcile cadence. The status is derived (best-effort) from the live
    `sessions.list` record's status.
 
-3. **Inject (skinny).** Each frame is rendered to **ids/subjects/status only —
-   never a message body** (bodies/secrets stay out of the pane) and pointed at
-   `get_agent_messages` / `view_tasks`. The rendered text is injected via AoE's
-   REST, mode-aware:
+3. **Inject (skinny).** Each frame carries a server-rendered `text` field
+   (ADR-0032) with **ids/subjects/status only — never a message body**
+   (bodies/secrets stay out of the pane), pointed at `get_agent_messages` /
+   `view_tasks`. The bridge injects that text, still stripping terminal
+   control codes per line because it ends up in a real pty. Against a server
+   that predates `text` it renders the same nudge itself (`render.rs`). The
+   text is injected via AoE's REST, mode-aware:
    - **terminal** → `POST {aoe_base}/api/sessions/<id>/send`
      `{"message": <text>, "revive": true}`
    - **structured** → `POST {aoe_base}/api/sessions/<id>/acp/prompt`
@@ -156,7 +159,7 @@ stdin EOF (host closed the pipe).
 | `plugin.rs` | stdio loop: writer, host-RPC client, reader/demux | command dispatch tested |
 | `config.rs` | settings + `session → route` resolver (`resolve_routes`, `parse_session_entries`) | ✅ |
 | `mode.rs` | `normalize_mode`, `map_transport_status` | ✅ |
-| `render.rs` | skinny frame renderer (`render_skinny`) | ✅ |
+| `render.rs` | frame text: server `text` (sanitised) or the fallback skinny renderer (`render_skinny`) | ✅ |
 | `inject.rs` | REST request building, SSE data extraction | ✅ |
 | `observe.rs` | leveled + redacted diagnostics, durable log file, rotation | ✅ |
 | `status.rs` | observable state, notify gating, home-pane renderer | ✅ |
