@@ -32,6 +32,7 @@ and the alternatives weighed. Most recent decisions:
 - [ADR-0025](./adr/0025-forwarding-tier-excluded-from-confirmed-operator-tier.md) — forwarding-tier identity is excluded from confirmed-operator-tier by design.
 - [ADR-0026](./adr/0026-directive-due-delivery-trigger.md) — scheduled directives fire through the delivery-transport trigger set, closing the wait-loop-only firing gap.
 - [ADR-0027](./adr/0027-cross-agent-task-visibility-default-on.md) — cross-agent task read/comment access defaults on, and why this widening is a scoped exception rather than a new disclosure-defaults posture.
+- [ADR-0032](./adr/0032-delivery-clients-opencode-claude-code.md) — delivery clients for OpenCode and Claude Code: claim model, Code Mode hide/block, TUI-only connect, `wakeUnattached`, server-rendered frame text.
 
 ### [`proposals/`](./proposals/) — parked future improvements
 
