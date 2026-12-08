@@ -70,7 +70,7 @@ Verified on 2.4.1 too: TUI part, slash command, dialog and RPC. Still open befor
 ### Phase 2: Rust (TDD)
 1. Status POST: accept `wake_unattached` and `attached`; absent fields keep the old behaviour; 422 on a wrong type.
 2. Hub: store the new fields per agent next to the status (`delivery_transport.rs`).
-3. Policy gate (`delivery_policy.rs`): working OR attached OR `wake_unattached`; unit tests per combination.
+3. Policy gate (`delivery_policy.rs`): where a ping would fire (idle, or dormant with `wake_dormant`), a runtime that reported `wake_unattached` is pinged only if `attached` OR `wake_unattached`; `working` stays suppressed (ADR-0021); a gated tick stays armed without advancing the backoff; unit tests per combination.
 4. Scheduler test: a gated or suppressed tick does not advance the backoff. Fix if it does.
 5. `text` on every frame (`render_frame`), shared renderer, skinny-only (no body), sanitised like `aoe-bridge`.
 6. Dashboard: show the new fields next to the transport status; vitest guards.

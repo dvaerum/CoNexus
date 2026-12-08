@@ -3948,8 +3948,48 @@ pub async fn delivery_stream(
     )
 }
 
+/// A parsed `POST /api/delivery/status` body (ADR-0021 + ADR-0032).
+#[derive(Debug)]
+struct StatusReport<'a> {
+    status: &'a str,
+    /// `None` = the runtime did not send it (or sent `null`): leave unchanged.
+    wake_unattached: Option<bool>,
+    attached: Option<bool>,
+}
+
+/// Pure parse/validate of the status body, so the 422 rules are testable
+/// without an HTTP stack. `null` counts as absent for the optional fields.
+fn parse_status_report(data: &serde_json::Map<String, Value>) -> Result<StatusReport<'_>, String> {
+    let status_detail = || {
+        format!(
+            "status must be one of {:?}",
+            crate::delivery_transport::VALID_STATUSES
+        )
+    };
+    let status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(status_detail)?;
+    if !crate::delivery_transport::VALID_STATUSES.contains(&status) {
+        return Err(status_detail());
+    }
+    let optional_bool = |key: &str| -> Result<Option<bool>, String> {
+        match data.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(format!("{key} must be a boolean")),
+        }
+    };
+    Ok(StatusReport {
+        status,
+        wake_unattached: optional_bool("wake_unattached")?,
+        attached: optional_bool("attached")?,
+    })
+}
+
 /// `POST /api/delivery/status` -- records the worker's runtime-reported
-/// `transport-status`, matching `delivery_status`.
+/// `transport-status`, matching `delivery_status`, plus the optional
+/// `wake_unattached` / `attached` unattached-delivery report (ADR-0032).
 pub async fn delivery_status(
     State(shared): State<Arc<SharedState>>,
     Extension(identity): Extension<crate::delivery_gate::ResolvedDeliveryIdentity>,
@@ -3965,26 +4005,32 @@ pub async fn delivery_status(
                 .into_response()
         }
     };
-    let Some(status) = data.get("status").and_then(Value::as_str) else {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": format!("status must be one of {:?}", crate::delivery_transport::VALID_STATUSES)})),
-        )
-            .into_response();
+    let report = match parse_status_report(&data) {
+        Ok(r) => r,
+        Err(detail) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "detail": detail })),
+            )
+                .into_response()
+        }
     };
-    if !crate::delivery_transport::VALID_STATUSES.contains(&status) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": format!("status must be one of {:?}", crate::delivery_transport::VALID_STATUSES)})),
-        )
-            .into_response();
-    }
     shared
         .delivery_transport
-        .set_status(&identity.agent_id, status);
-    Json(json!({"ok": true, "agent_id": identity.agent_id, "status": status})).into_response()
+        .set_status(&identity.agent_id, report.status);
+    shared
+        .delivery_transport
+        .set_gate(&identity.agent_id, report.wake_unattached, report.attached);
+    let gate = shared.delivery_transport.gate(&identity.agent_id);
+    Json(json!({
+        "ok": true,
+        "agent_id": identity.agent_id,
+        "status": report.status,
+        "wake_unattached": gate.wake_unattached,
+        "attached": gate.attached,
+    }))
+    .into_response()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5468,5 +5514,51 @@ mod tests {
         let admission = resolved_operator_bearer("tok-1").admission;
         let ancient = (chrono::Utc::now() - chrono::Duration::days(365)).to_rfc3339();
         assert!(events_still_authorized(&shared, &admission, &ancient).await);
+    }
+
+    // ── delivery status report parsing (ADR-0032) ────────────────────
+    fn body(v: Value) -> serde_json::Map<String, Value> {
+        v.as_object().expect("test body is an object").clone()
+    }
+
+    #[test]
+    fn status_report_accepts_status_alone_as_before() {
+        let b = body(json!({"status": "idle"}));
+        let r = parse_status_report(&b).unwrap();
+        assert_eq!(r.status, "idle");
+        assert_eq!(r.wake_unattached, None);
+        assert_eq!(r.attached, None);
+    }
+
+    #[test]
+    fn status_report_parses_wake_unattached_and_attached() {
+        let b = body(json!({"status": "working", "wake_unattached": false, "attached": true}));
+        let r = parse_status_report(&b).unwrap();
+        assert_eq!(r.wake_unattached, Some(false));
+        assert_eq!(r.attached, Some(true));
+    }
+
+    #[test]
+    fn status_report_treats_null_as_absent() {
+        let b = body(json!({"status": "idle", "wake_unattached": null, "attached": null}));
+        let r = parse_status_report(&b).unwrap();
+        assert_eq!(r.wake_unattached, None);
+        assert_eq!(r.attached, None);
+    }
+
+    #[test]
+    fn status_report_rejects_non_boolean_gate_fields() {
+        let e = parse_status_report(&body(json!({"status": "idle", "wake_unattached": "yes"})))
+            .unwrap_err();
+        assert!(e.contains("wake_unattached"), "{e}");
+        let e = parse_status_report(&body(json!({"status": "idle", "attached": 1}))).unwrap_err();
+        assert!(e.contains("attached"), "{e}");
+    }
+
+    #[test]
+    fn status_report_still_requires_a_valid_status() {
+        assert!(parse_status_report(&body(json!({}))).is_err());
+        assert!(parse_status_report(&body(json!({"status": "sleeping"}))).is_err());
+        assert!(parse_status_report(&body(json!({"status": 3}))).is_err());
     }
 }

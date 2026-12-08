@@ -18,12 +18,31 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 /// The statuses a runtime may report (ADR-0021).
 pub const VALID_STATUSES: &[&str] = &["working", "idle", "dormant", "dead"];
+
+/// How long an `attached` report stays true without a fresh heartbeat
+/// (ADR-0032: the plugin heartbeats about every 15 s).
+pub const ATTACHED_TTL: Duration = Duration::from_secs(45);
+
+/// What a runtime reported about unattached delivery (ADR-0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UnattachedGate {
+    /// `None` until the runtime reports it; `None` means "no gate".
+    pub wake_unattached: Option<bool>,
+    /// A UI is attached and the last heartbeat is within [`ATTACHED_TTL`].
+    pub attached: bool,
+}
+
+struct GateRecord {
+    wake_unattached: Option<bool>,
+    attached_until: Option<Instant>,
+}
 
 /// Bound each subscriber queue exactly like `operator_events`'s own --
 /// a stalled SSE reader must not accumulate frames without limit;
@@ -54,6 +73,7 @@ pub struct Subscription {
 pub struct DeliveryTransportHub {
     subs: Mutex<Vec<SubscriberRecord>>,
     status: Mutex<HashMap<String, String>>,
+    gates: Mutex<HashMap<String, GateRecord>>,
     next_id: AtomicU64,
 }
 
@@ -62,6 +82,7 @@ impl DeliveryTransportHub {
         Self {
             subs: Mutex::new(Vec::new()),
             status: Mutex::new(HashMap::new()),
+            gates: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }
     }
@@ -133,6 +154,56 @@ impl DeliveryTransportHub {
             .lock()
             .expect("delivery_transport mutex poisoned");
         map.insert(agent_id.to_string(), status.to_string());
+    }
+
+    /// Record the runtime's unattached-delivery report. An absent field is
+    /// left unchanged; `attached: Some(true)` is a heartbeat that expires
+    /// after [`ATTACHED_TTL`].
+    pub fn set_gate(&self, agent_id: &str, wake_unattached: Option<bool>, attached: Option<bool>) {
+        self.set_gate_at(agent_id, wake_unattached, attached, Instant::now());
+    }
+
+    fn set_gate_at(
+        &self,
+        agent_id: &str,
+        wake_unattached: Option<bool>,
+        attached: Option<bool>,
+        now: Instant,
+    ) {
+        let mut map = self
+            .gates
+            .lock()
+            .expect("delivery_transport mutex poisoned");
+        let rec = map.entry(agent_id.to_string()).or_insert(GateRecord {
+            wake_unattached: None,
+            attached_until: None,
+        });
+        if wake_unattached.is_some() {
+            rec.wake_unattached = wake_unattached;
+        }
+        match attached {
+            Some(true) => rec.attached_until = Some(now + ATTACHED_TTL),
+            Some(false) => rec.attached_until = None,
+            None => {}
+        }
+    }
+
+    pub fn gate(&self, agent_id: &str) -> UnattachedGate {
+        self.gate_at(agent_id, Instant::now())
+    }
+
+    fn gate_at(&self, agent_id: &str, now: Instant) -> UnattachedGate {
+        let map = self
+            .gates
+            .lock()
+            .expect("delivery_transport mutex poisoned");
+        match map.get(agent_id) {
+            None => UnattachedGate::default(),
+            Some(rec) => UnattachedGate {
+                wake_unattached: rec.wake_unattached,
+                attached: rec.attached_until.is_some_and(|until| now < until),
+            },
+        }
     }
 
     pub fn get_status(&self, agent_id: &str) -> Option<String> {
@@ -268,6 +339,52 @@ mod tests {
         assert_eq!(snap[1]["connected"], false);
         assert_eq!(snap[1]["streams"], 0);
         assert_eq!(snap[1]["status"], "idle");
+    }
+
+    #[test]
+    fn gate_defaults_to_no_gate_and_unattached() {
+        let hub = DeliveryTransportHub::new();
+        assert_eq!(hub.gate("alice"), UnattachedGate::default());
+        assert_eq!(hub.gate("alice").wake_unattached, None);
+    }
+
+    #[test]
+    fn attached_heartbeat_expires_after_the_ttl() {
+        let hub = DeliveryTransportHub::new();
+        let t0 = Instant::now();
+        hub.set_gate_at("alice", Some(false), Some(true), t0);
+        assert!(hub.gate_at("alice", t0 + Duration::from_secs(44)).attached);
+        assert!(!hub.gate_at("alice", t0 + ATTACHED_TTL).attached);
+        // A fresh heartbeat extends it.
+        hub.set_gate_at("alice", None, Some(true), t0 + Duration::from_secs(40));
+        assert!(hub.gate_at("alice", t0 + Duration::from_secs(80)).attached);
+    }
+
+    #[test]
+    fn explicit_detach_clears_attached_immediately() {
+        let hub = DeliveryTransportHub::new();
+        let t0 = Instant::now();
+        hub.set_gate_at("alice", Some(false), Some(true), t0);
+        hub.set_gate_at("alice", None, Some(false), t0);
+        assert!(!hub.gate_at("alice", t0).attached);
+    }
+
+    #[test]
+    fn absent_fields_leave_the_previous_report_unchanged() {
+        let hub = DeliveryTransportHub::new();
+        let t0 = Instant::now();
+        hub.set_gate_at("alice", Some(true), Some(true), t0);
+        hub.set_gate_at("alice", None, None, t0);
+        let g = hub.gate_at("alice", t0);
+        assert_eq!(g.wake_unattached, Some(true));
+        assert!(g.attached);
+    }
+
+    #[test]
+    fn gates_are_per_agent() {
+        let hub = DeliveryTransportHub::new();
+        hub.set_gate("alice", Some(false), Some(true));
+        assert_eq!(hub.gate("bob"), UnattachedGate::default());
     }
 
     #[test]

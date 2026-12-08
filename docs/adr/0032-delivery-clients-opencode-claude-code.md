@@ -81,10 +81,16 @@ unless marked otherwise.
 
 - Option `wakeUnattached`, default **off**, explained in the connect dialogs. (`injectWhenIdle` is not
   used anywhere.)
-- The status POST gains `wake_unattached` and `attached` (absent fields keep today's behaviour).
-  CoNexus may send when the owner session is `working`, **or** a TUI is attached, **or**
-  `wake_unattached` is on. A frame that arrives anyway is dropped by the plugin, which re-POSTs its
-  status; there is no per-frame refusal channel.
+- The status POST gains optional `wake_unattached` and `attached` booleans. A runtime that never sends
+  `wake_unattached` keeps today's behaviour (the AoE bridge is unaffected).
+- ADR-0021's status rules are unchanged: `working` still suppresses a ping and `dormant` still needs
+  `wake_dormant`. The new gate applies only where a ping would otherwise fire (an idle session, or a
+  dormant one with `wake_dormant`): a runtime that reported `wake_unattached` is pinged only if
+  `attached` is true **or** `wake_unattached` is true. A gated tick stays armed and does not advance the
+  backoff, so the first ping fires immediately once a TUI attaches. `attached` expires 45 s after the
+  last heartbeat.
+- A frame that arrives anyway is dropped by the plugin, which re-POSTs its status; there is no
+  per-frame refusal channel.
 - `attached` comes from a TUI heartbeat (about 15 s, TTL about 45 s) carrying
   `context.ui.router.current()` (`{type:"session", sessionID}`) and counts only for the owner session.
   There is no attach signal from web or desktop in v1, so with `wakeUnattached` off they are treated as
