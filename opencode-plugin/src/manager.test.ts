@@ -401,3 +401,25 @@ test("start() asks only about the sessions the store refers to", async () => {
   await m.stop()
 })
 
+test("sessionConfig gives a session-scope session its own endpoint and token, and nobody else", async () => {
+  const h = await harness()
+  await h.m.start()
+  await h.m.connect({ dir: D, sessionID: "S1", scope: "directory", mcpUrl: h.fc.mcpUrl, token: "t1", wakeUnattached: false })
+  await h.m.connect({ dir: D, sessionID: "S2", scope: "session", mcpUrl: h.fc.mcpUrl, token: "t2", wakeUnattached: false })
+  assert.deepEqual(h.m.sessionConfig("S2"), { endpoint: h.fc.mcpUrl, token: "t2" })
+  assert.equal(h.m.sessionConfig("S1"), undefined, "the folder owner uses the native server, not a proxy")
+  assert.equal(h.m.sessionConfig("S3"), undefined)
+  await h.m.stop()
+  await h.fc.close()
+})
+
+test("anySessionConfig returns one session-scope connection to list tools with, or undefined", async () => {
+  const h = await harness()
+  await h.m.start()
+  assert.equal(h.m.anySessionConfig(), undefined)
+  await h.m.connect({ dir: D, sessionID: "S2", scope: "session", mcpUrl: h.fc.mcpUrl, token: "t2", wakeUnattached: false })
+  assert.deepEqual(h.m.anySessionConfig(), { endpoint: h.fc.mcpUrl, token: "t2" })
+  await h.m.stop()
+  await h.fc.close()
+})
+

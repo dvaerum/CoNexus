@@ -101,6 +101,16 @@ export class Manager {
   snapshot(): Store {
     return this.store
   }
+  /** The session-scope connection a proxy tool call from this session uses (the folder owner uses the native server). */
+  sessionConfig(sessionID: string): { endpoint: string; token: string } | undefined {
+    const c = this.store.sessions[sessionID]?.config
+    return c ? { endpoint: c.endpoint, token: c.token } : undefined
+  }
+  /** Any session-scope connection, to list the server's tools with (every agent sees the same tools). */
+  anySessionConfig(): { endpoint: string; token: string } | undefined {
+    const first = Object.values(this.store.sessions)[0]?.config
+    return first ? { endpoint: first.endpoint, token: first.token } : undefined
+  }
   viewOf(dir: string, sessionID: string): View {
     return viewOf(this.store, dir, sessionID)
   }

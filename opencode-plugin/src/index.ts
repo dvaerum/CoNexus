@@ -2,7 +2,8 @@
 import { Plugin } from "@opencode/plugin"
 import { Conexus } from "./rpc.ts"
 import { Manager, type Ports } from "./manager.ts"
-import { decideToolCall, stripCatalog } from "./block.ts"
+import { decideToolCall, stripCatalog, PROXY_NAMESPACE } from "./block.ts"
+import { McpClient, type ToolInfo } from "./mcp.ts"
 import { Handoff } from "./handoff.ts"
 import type { Store } from "./state.ts"
 
@@ -50,8 +51,54 @@ export default Plugin.define({
       if (c) editor.set("conexus", { type: "remote", url: c.endpoint, headers: { authorization: `Bearer ${c.token}` } } as never)
       else editor.remove("conexus")
     })
+
+    // Session scope: proxy tools (`cnx_<tool>`) that call the CoNexus MCP with the calling session's own
+    // token, resolved from `context.sessionID`. The tool list is read once from any session-scope
+    // connection (every agent sees the same tools) and registered while one exists.
+    let proxyTools: ToolInfo[] = []
+    let proxyListedWith = ""
+    const clients = new Map<string, McpClient>()
+    const clientFor = (c: { endpoint: string; token: string }) => {
+      const k = `${c.endpoint}\n${c.token}`
+      let client = clients.get(k)
+      if (!client) clients.set(k, (client = new McpClient({ url: c.endpoint, token: c.token })))
+      return client
+    }
+    await ctx.tool.transform((editor) => {
+      if (proxyTools.length === 0) return
+      editor.namespace({ name: PROXY_NAMESPACE, description: "CoNexus tools for this session's own agent" })
+      for (const tool of proxyTools) {
+        editor.add({
+          name: tool.name,
+          description: tool.description,
+          input: tool.inputSchema,
+          options: { namespace: PROXY_NAMESPACE },
+          execute: async (input: unknown, context: { sessionID: string }) => {
+            const cfg = manager.sessionConfig(context.sessionID)
+            if (!cfg) throw new Error("CoNexus is not connected in this session. Run /conexus-connect in the TUI.")
+            return { content: await clientFor(cfg).callTool(tool.name, input) }
+          },
+        } as never)
+      }
+    })
+    const refreshProxies = async () => {
+      const cfg = manager.anySessionConfig()
+      const wanted = cfg ? `${cfg.endpoint}\n${cfg.token}` : ""
+      if (wanted === proxyListedWith) return
+      try {
+        proxyTools = cfg ? await clientFor(cfg).listTools() : []
+        proxyListedWith = wanted
+      } catch (e) {
+        log("warn", `could not list the CoNexus tools for session scope: ${(e as Error).message}`)
+        proxyTools = []
+        proxyListedWith = ""
+      }
+      await ctx.tool.reload()
+    }
+
     const afterChange = async () => {
       await ctx.mcp.reload()
+      await refreshProxies()
     }
 
     // Hide the CoNexus catalog line from sessions that may not use it (cosmetic: OpenCode's own wording)...
