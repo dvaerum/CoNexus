@@ -12,7 +12,7 @@
  */
 
 import { describe, expect, it } from "vitest"
-import { transportStatusBadge } from "@/lib/status"
+import { transportStatusBadge, unattachedDeliveryBadge } from "@/lib/status"
 import type { TransportStatus } from "@/lib/api"
 
 const TRANSPORT_STATUSES: TransportStatus[] = [
@@ -67,5 +67,43 @@ describe("transportStatusBadge", () => {
     expect(
       transportStatusBadge("bogus" as unknown as TransportStatus),
     ).toBeNull()
+  })
+})
+
+/**
+ * `unattachedDeliveryBadge` — ADR-0032 `wake_unattached` / `attached`
+ * report → badge. `wake_unattached` is null until the runtime reports it
+ * (the AoE bridge never does), and then there is nothing to show.
+ */
+describe("unattachedDeliveryBadge", () => {
+  it("renders nothing when the runtime never reported wake_unattached", () => {
+    expect(unattachedDeliveryBadge({})).toBeNull()
+    expect(unattachedDeliveryBadge({ wake_unattached: null, attached: false })).toBeNull()
+  })
+
+  it("shows UI ATTACHED whenever a UI is attached, regardless of the option", () => {
+    expect(unattachedDeliveryBadge({ wake_unattached: false, attached: true })!.label).toBe("UI ATTACHED")
+    expect(unattachedDeliveryBadge({ wake_unattached: true, attached: true })!.label).toBe("UI ATTACHED")
+  })
+
+  it("shows WAKES UNATTACHED when no UI is attached but the option is on", () => {
+    expect(unattachedDeliveryBadge({ wake_unattached: true, attached: false })!.label).toBe("WAKES UNATTACHED")
+  })
+
+  it("shows WAITING FOR UI when no UI is attached and the option is off", () => {
+    expect(unattachedDeliveryBadge({ wake_unattached: false, attached: false })!.label).toBe("WAITING FOR UI")
+  })
+
+  it("gives every state a distinct label, a class string and a tooltip", () => {
+    const states = [
+      { wake_unattached: false, attached: true },
+      { wake_unattached: true, attached: false },
+      { wake_unattached: false, attached: false },
+    ].map((a) => unattachedDeliveryBadge(a)!)
+    expect(new Set(states.map((s) => s.label)).size).toBe(3)
+    for (const s of states) {
+      expect(s.className).toEqual(expect.stringMatching(/\S/))
+      expect(s.title).toEqual(expect.stringMatching(/\S/))
+    }
   })
 })

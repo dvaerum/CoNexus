@@ -1,6 +1,7 @@
 # Proposal: Delivery clients for OpenCode and Claude Code
 
-* Status: **Proposed**; no implementation started. Decisions are in ADR-0032; this file is the phase plan.
+* Status: **In progress** on branch `feat/delivery-clients-opencode`. Decisions are in ADR-0032; this file is the phase plan.
+  Done: Phase 0 (spike), Phase 1 (ADR), Phase 2 (server, bridge and dashboard). Next: Phase 3 (OpenCode plugin).
 * Date: 2026-12-08
 * Builds on: [ADR-0021](../adr/0021-delivery-transport.md) (delivery transport),
   [ADR-0026](../adr/0026-directive-due-delivery-trigger.md),

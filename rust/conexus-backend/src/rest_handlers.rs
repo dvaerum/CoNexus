@@ -1673,7 +1673,7 @@ pub async fn all_data(
             // waiter signal -- matches `_mcp_presence_for` exactly.
             let paused = !auto_event_loop || !global_loop_on;
             let online = !paused && shared.waiter_registry.waiter_count(&a.agent_id) > 0;
-            json!({
+            let mut row = json!({
                 "agent_id": a.agent_id,
                 "created_at": a.created_at,
                 "status": a.status,
@@ -1697,12 +1697,18 @@ pub async fn all_data(
                 // there is no SSE-derived connection timestamp to
                 // report -- always None, not a guessed value.
                 "last_mcp_connection": Option::<String>::None,
-                // Was missing entirely from this handler's projection
-                // (found while wiring `delivery_transport` in PR 14) --
-                // Python's real `_mcp_presence_for` includes this field
-                // here too, not just on `/api/agents`.
-                "transport_status": shared.delivery_transport.get_status(&a.agent_id),
-            })
+            });
+            // Delivery-transport liveness plus the unattached-delivery report
+            // (ADR-0021 / ADR-0032): a distinct axis from MCP presence, null
+            // until a runtime reports.
+            if let Some(fields) =
+                delivery_fields(&shared.delivery_transport, &a.agent_id).as_object()
+            {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.extend(fields.clone());
+                }
+            }
+            row
         })
         .collect();
 
@@ -2817,7 +2823,7 @@ pub async fn list_agents_dashboard(
             // (PR 9) -- see this fn's own doc for the documented gap.
             let paused = !a.auto_event_loop || !global_loop_on;
             let online = !paused && shared.waiter_registry.waiter_count(&a.agent_id) > 0;
-            json!({
+            let mut row = json!({
                 "agent_id": a.agent_id,
                 "status": a.status,
                 "color": a.color,
@@ -2827,10 +2833,18 @@ pub async fn list_agents_dashboard(
                 "auto_event_loop": a.auto_event_loop,
                 "online": online,
                 "last_mcp_connection": if online { a.last_activity_at.clone() } else { None },
-                // Real as of PR 14 (`conexus-rest-delivery-transport`)
-                // -- was unconditionally null before that hub existed.
-                "transport_status": shared.delivery_transport.get_status(&a.agent_id),
-            })
+            });
+            // Delivery-transport liveness plus the unattached-delivery report
+            // (ADR-0021 / ADR-0032): a distinct axis from MCP presence, null
+            // until a runtime reports.
+            if let Some(fields) =
+                delivery_fields(&shared.delivery_transport, &a.agent_id).as_object()
+            {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.extend(fields.clone());
+                }
+            }
+            row
         })
         .collect();
 
@@ -3946,6 +3960,18 @@ pub async fn delivery_stream(
     Sse::new(stream).keep_alive(
         KeepAlive::new().interval(std::time::Duration::from_secs(DELIVERY_PING_SECONDS)),
     )
+}
+
+/// The delivery-transport fields of an agents-list row (ADR-0021 + ADR-0032):
+/// the runtime-reported `transport_status` and its unattached-delivery report.
+/// `wake_unattached` is `null` until the runtime reports it.
+fn delivery_fields(hub: &crate::delivery_transport::DeliveryTransportHub, agent_id: &str) -> Value {
+    let gate = hub.gate(agent_id);
+    json!({
+        "transport_status": hub.get_status(agent_id),
+        "wake_unattached": gate.wake_unattached,
+        "attached": gate.attached,
+    })
 }
 
 /// A parsed `POST /api/delivery/status` body (ADR-0021 + ADR-0032).
@@ -5560,5 +5586,26 @@ mod tests {
         assert!(parse_status_report(&body(json!({}))).is_err());
         assert!(parse_status_report(&body(json!({"status": "sleeping"}))).is_err());
         assert!(parse_status_report(&body(json!({"status": 3}))).is_err());
+    }
+
+    // ── delivery fields on the agents list (ADR-0021 + ADR-0032) ─────
+    #[test]
+    fn delivery_fields_default_to_null_null_false_for_an_unknown_agent() {
+        let hub = crate::delivery_transport::DeliveryTransportHub::new();
+        let f = delivery_fields(&hub, "nobody");
+        assert!(f["transport_status"].is_null());
+        assert!(f["wake_unattached"].is_null());
+        assert_eq!(f["attached"], false);
+    }
+
+    #[test]
+    fn delivery_fields_reflect_what_the_runtime_reported() {
+        let hub = crate::delivery_transport::DeliveryTransportHub::new();
+        hub.set_status("alice", "idle");
+        hub.set_gate("alice", Some(false), Some(true));
+        let f = delivery_fields(&hub, "alice");
+        assert_eq!(f["transport_status"], "idle");
+        assert_eq!(f["wake_unattached"], false);
+        assert_eq!(f["attached"], true);
     }
 }
