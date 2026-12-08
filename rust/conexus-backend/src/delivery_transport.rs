@@ -115,6 +115,9 @@ impl DeliveryTransportHub {
     /// caller's own fallback policy re-fires next cycle, matching
     /// Python's documented contract exactly).
     pub fn push(&self, agent_id: &str, frame: Value) -> usize {
+        // Every frame carries the server-rendered nudge (ADR-0032), rendered
+        // once here so the three runtimes show identical text.
+        let frame = conexus_core::delivery_text::with_text(frame);
         let subs = self.subs.lock().expect("delivery_transport mutex poisoned");
         let mut delivered = 0usize;
         for sub in subs.iter().filter(|s| s.agent_id == agent_id) {
@@ -270,9 +273,13 @@ mod tests {
 
         let delivered = hub.push("alice", serde_json::json!({"reason": "poke_due"}));
         assert_eq!(delivered, 1);
-        assert_eq!(
-            sub.receiver.try_recv().unwrap(),
-            serde_json::json!({"reason": "poke_due"})
+        let got = sub.receiver.try_recv().unwrap();
+        assert_eq!(got["reason"], "poke_due");
+        assert!(
+            got["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("[conexus delivery]")),
+            "every pushed frame carries server-rendered text (ADR-0032): {got}"
         );
 
         // A push to a worker with no live stream delivers to nobody.
@@ -339,6 +346,17 @@ mod tests {
         assert_eq!(snap[1]["connected"], false);
         assert_eq!(snap[1]["streams"], 0);
         assert_eq!(snap[1]["status"], "idle");
+    }
+
+    #[test]
+    fn push_keeps_a_text_the_producer_already_set() {
+        let hub = DeliveryTransportHub::new();
+        let mut sub = hub.subscribe("alice");
+        hub.push(
+            "alice",
+            serde_json::json!({"reason": "poke_due", "text": "custom"}),
+        );
+        assert_eq!(sub.receiver.try_recv().unwrap()["text"], "custom");
     }
 
     #[test]
