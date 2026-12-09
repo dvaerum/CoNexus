@@ -116,7 +116,7 @@ workspace. No WASM.
 A thin local MCP server declaring `experimental['claude/channel']` reads the same SSE stream and emits
 `notifications/claude/channel` with the server-rendered text. Research preview: custom channels need
 `--dangerously-load-development-channels server:<name>`, ignored in `-p` mode, and there is no ack.
-Specified here, built last.
+Specified here and untested; deferred as a future TODO, not part of the first delivery.
 
 ### 7. Packaging
 

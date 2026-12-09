@@ -1,7 +1,8 @@
 # Proposal: Delivery clients for OpenCode and Claude Code
 
 * Status: **In progress** on branch `feat/delivery-clients-opencode`. Decisions are in ADR-0032; this file is the phase plan.
-  Done: Phase 0 (spike), Phase 1 (ADR), Phase 2 (server, bridge and dashboard). Next: Phase 3 (OpenCode plugin).
+  Done: Phase 0 (spike), Phase 1 (ADR), Phase 2 (server, bridge and dashboard), Phase 3 (OpenCode plugin).
+  Future TODO: Phase 4 (Claude Code channel), not started.
 * Date: 2026-12-08
 * Builds on: [ADR-0021](../adr/0021-delivery-transport.md) (delivery transport),
   [ADR-0026](../adr/0026-directive-due-delivery-trigger.md),
@@ -88,12 +89,12 @@ Gate: `cargo build/test/clippy -D warnings/fmt --check/audit`, dashboard `npm te
 5. TUI part: `/conexus-connect` slash command and dialogs (connect, menu, disconnect, update, test, takeover, claim) calling the server part over RPC; plus the web/desktop stub.
 6. Native MCP registration (directory scope); proxy tools and `context` hook (session scope and OTHER sessions).
 7. TUI part: heartbeat and sidebar block.
-8. Nix: home-manager option and NixOS option (parity), config written to `opencode.jsonc`;
-   a `nix/tests/checks/` guard.
+8. Nix: the flake package `opencode-plugin` and a `nix/tests/checks/` guard. No module option: the
+   user's home-manager-config adds `file://${package}` to its managed `plugins` list, like its other plugins.
 9. End-to-end: real OpenCode and a real CoNexus, checking both TUI and web.
    A long-running session needs a restart to load the plugin (user rule).
 
-### Phase 4: Claude Code channel
+### Phase 4: Claude Code channel (future TODO, not started)
 - A thin local MCP server declaring `experimental['claude/channel']` that reads the same SSE
   stream and emits `notifications/claude/channel` with the server-rendered `text`.
 - Constraints: research preview; custom channels need `--dangerously-load-development-channels
