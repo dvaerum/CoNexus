@@ -1673,7 +1673,7 @@ pub async fn all_data(
             // waiter signal -- matches `_mcp_presence_for` exactly.
             let paused = !auto_event_loop || !global_loop_on;
             let online = !paused && shared.waiter_registry.waiter_count(&a.agent_id) > 0;
-            json!({
+            let mut row = json!({
                 "agent_id": a.agent_id,
                 "created_at": a.created_at,
                 "status": a.status,
@@ -1697,12 +1697,18 @@ pub async fn all_data(
                 // there is no SSE-derived connection timestamp to
                 // report -- always None, not a guessed value.
                 "last_mcp_connection": Option::<String>::None,
-                // Was missing entirely from this handler's projection
-                // (found while wiring `delivery_transport` in PR 14) --
-                // Python's real `_mcp_presence_for` includes this field
-                // here too, not just on `/api/agents`.
-                "transport_status": shared.delivery_transport.get_status(&a.agent_id),
-            })
+            });
+            // Delivery-transport liveness plus the unattached-delivery report
+            // (ADR-0021 / ADR-0032): a distinct axis from MCP presence, null
+            // until a runtime reports.
+            if let Some(fields) =
+                delivery_fields(&shared.delivery_transport, &a.agent_id).as_object()
+            {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.extend(fields.clone());
+                }
+            }
+            row
         })
         .collect();
 
@@ -2817,7 +2823,7 @@ pub async fn list_agents_dashboard(
             // (PR 9) -- see this fn's own doc for the documented gap.
             let paused = !a.auto_event_loop || !global_loop_on;
             let online = !paused && shared.waiter_registry.waiter_count(&a.agent_id) > 0;
-            json!({
+            let mut row = json!({
                 "agent_id": a.agent_id,
                 "status": a.status,
                 "color": a.color,
@@ -2827,10 +2833,18 @@ pub async fn list_agents_dashboard(
                 "auto_event_loop": a.auto_event_loop,
                 "online": online,
                 "last_mcp_connection": if online { a.last_activity_at.clone() } else { None },
-                // Real as of PR 14 (`conexus-rest-delivery-transport`)
-                // -- was unconditionally null before that hub existed.
-                "transport_status": shared.delivery_transport.get_status(&a.agent_id),
-            })
+            });
+            // Delivery-transport liveness plus the unattached-delivery report
+            // (ADR-0021 / ADR-0032): a distinct axis from MCP presence, null
+            // until a runtime reports.
+            if let Some(fields) =
+                delivery_fields(&shared.delivery_transport, &a.agent_id).as_object()
+            {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.extend(fields.clone());
+                }
+            }
+            row
         })
         .collect();
 
@@ -3948,8 +3962,60 @@ pub async fn delivery_stream(
     )
 }
 
+/// The delivery-transport fields of an agents-list row (ADR-0021 + ADR-0032):
+/// the runtime-reported `transport_status` and its unattached-delivery report.
+/// `wake_unattached` is `null` until the runtime reports it.
+fn delivery_fields(hub: &crate::delivery_transport::DeliveryTransportHub, agent_id: &str) -> Value {
+    let gate = hub.gate(agent_id);
+    json!({
+        "transport_status": hub.get_status(agent_id),
+        "wake_unattached": gate.wake_unattached,
+        "attached": gate.attached,
+    })
+}
+
+/// A parsed `POST /api/delivery/status` body (ADR-0021 + ADR-0032).
+#[derive(Debug)]
+struct StatusReport<'a> {
+    status: &'a str,
+    /// `None` = the runtime did not send it (or sent `null`): leave unchanged.
+    wake_unattached: Option<bool>,
+    attached: Option<bool>,
+}
+
+/// Pure parse/validate of the status body, so the 422 rules are testable
+/// without an HTTP stack. `null` counts as absent for the optional fields.
+fn parse_status_report(data: &serde_json::Map<String, Value>) -> Result<StatusReport<'_>, String> {
+    let status_detail = || {
+        format!(
+            "status must be one of {:?}",
+            crate::delivery_transport::VALID_STATUSES
+        )
+    };
+    let status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(status_detail)?;
+    if !crate::delivery_transport::VALID_STATUSES.contains(&status) {
+        return Err(status_detail());
+    }
+    let optional_bool = |key: &str| -> Result<Option<bool>, String> {
+        match data.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(format!("{key} must be a boolean")),
+        }
+    };
+    Ok(StatusReport {
+        status,
+        wake_unattached: optional_bool("wake_unattached")?,
+        attached: optional_bool("attached")?,
+    })
+}
+
 /// `POST /api/delivery/status` -- records the worker's runtime-reported
-/// `transport-status`, matching `delivery_status`.
+/// `transport-status`, matching `delivery_status`, plus the optional
+/// `wake_unattached` / `attached` unattached-delivery report (ADR-0032).
 pub async fn delivery_status(
     State(shared): State<Arc<SharedState>>,
     Extension(identity): Extension<crate::delivery_gate::ResolvedDeliveryIdentity>,
@@ -3965,26 +4031,32 @@ pub async fn delivery_status(
                 .into_response()
         }
     };
-    let Some(status) = data.get("status").and_then(Value::as_str) else {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": format!("status must be one of {:?}", crate::delivery_transport::VALID_STATUSES)})),
-        )
-            .into_response();
+    let report = match parse_status_report(&data) {
+        Ok(r) => r,
+        Err(detail) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "detail": detail })),
+            )
+                .into_response()
+        }
     };
-    if !crate::delivery_transport::VALID_STATUSES.contains(&status) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": format!("status must be one of {:?}", crate::delivery_transport::VALID_STATUSES)})),
-        )
-            .into_response();
-    }
     shared
         .delivery_transport
-        .set_status(&identity.agent_id, status);
-    Json(json!({"ok": true, "agent_id": identity.agent_id, "status": status})).into_response()
+        .set_status(&identity.agent_id, report.status);
+    shared
+        .delivery_transport
+        .set_gate(&identity.agent_id, report.wake_unattached, report.attached);
+    let gate = shared.delivery_transport.gate(&identity.agent_id);
+    Json(json!({
+        "ok": true,
+        "agent_id": identity.agent_id,
+        "status": report.status,
+        "wake_unattached": gate.wake_unattached,
+        "attached": gate.attached,
+    }))
+    .into_response()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5468,5 +5540,72 @@ mod tests {
         let admission = resolved_operator_bearer("tok-1").admission;
         let ancient = (chrono::Utc::now() - chrono::Duration::days(365)).to_rfc3339();
         assert!(events_still_authorized(&shared, &admission, &ancient).await);
+    }
+
+    // ── delivery status report parsing (ADR-0032) ────────────────────
+    fn body(v: Value) -> serde_json::Map<String, Value> {
+        v.as_object().expect("test body is an object").clone()
+    }
+
+    #[test]
+    fn status_report_accepts_status_alone_as_before() {
+        let b = body(json!({"status": "idle"}));
+        let r = parse_status_report(&b).unwrap();
+        assert_eq!(r.status, "idle");
+        assert_eq!(r.wake_unattached, None);
+        assert_eq!(r.attached, None);
+    }
+
+    #[test]
+    fn status_report_parses_wake_unattached_and_attached() {
+        let b = body(json!({"status": "working", "wake_unattached": false, "attached": true}));
+        let r = parse_status_report(&b).unwrap();
+        assert_eq!(r.wake_unattached, Some(false));
+        assert_eq!(r.attached, Some(true));
+    }
+
+    #[test]
+    fn status_report_treats_null_as_absent() {
+        let b = body(json!({"status": "idle", "wake_unattached": null, "attached": null}));
+        let r = parse_status_report(&b).unwrap();
+        assert_eq!(r.wake_unattached, None);
+        assert_eq!(r.attached, None);
+    }
+
+    #[test]
+    fn status_report_rejects_non_boolean_gate_fields() {
+        let e = parse_status_report(&body(json!({"status": "idle", "wake_unattached": "yes"})))
+            .unwrap_err();
+        assert!(e.contains("wake_unattached"), "{e}");
+        let e = parse_status_report(&body(json!({"status": "idle", "attached": 1}))).unwrap_err();
+        assert!(e.contains("attached"), "{e}");
+    }
+
+    #[test]
+    fn status_report_still_requires_a_valid_status() {
+        assert!(parse_status_report(&body(json!({}))).is_err());
+        assert!(parse_status_report(&body(json!({"status": "sleeping"}))).is_err());
+        assert!(parse_status_report(&body(json!({"status": 3}))).is_err());
+    }
+
+    // ── delivery fields on the agents list (ADR-0021 + ADR-0032) ─────
+    #[test]
+    fn delivery_fields_default_to_null_null_false_for_an_unknown_agent() {
+        let hub = crate::delivery_transport::DeliveryTransportHub::new();
+        let f = delivery_fields(&hub, "nobody");
+        assert!(f["transport_status"].is_null());
+        assert!(f["wake_unattached"].is_null());
+        assert_eq!(f["attached"], false);
+    }
+
+    #[test]
+    fn delivery_fields_reflect_what_the_runtime_reported() {
+        let hub = crate::delivery_transport::DeliveryTransportHub::new();
+        hub.set_status("alice", "idle");
+        hub.set_gate("alice", Some(false), Some(true));
+        let f = delivery_fields(&hub, "alice");
+        assert_eq!(f["transport_status"], "idle");
+        assert_eq!(f["wake_unattached"], false);
+        assert_eq!(f["attached"], true);
     }
 }

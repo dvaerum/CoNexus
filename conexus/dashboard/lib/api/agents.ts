@@ -79,6 +79,11 @@ export interface Agent {
   // dead. NULL or absent when no delivery transport has reported for
   // this agent yet — the UI renders nothing in that case.
   transport_status?: TransportStatus | null
+  // ADR-0032 unattached-delivery report. `wake_unattached` is null/absent
+  // until the runtime reports it (the AoE bridge never does); `attached`
+  // is true while a client UI heartbeat is fresh (45 s).
+  wake_unattached?: boolean | null
+  attached?: boolean
 }
 
 /** ADR-0021 delivery transport per-agent liveness. Reported by the

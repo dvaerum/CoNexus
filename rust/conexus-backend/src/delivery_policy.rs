@@ -17,6 +17,8 @@
 //!   reset on clear.
 //! - Status gating: never deliver to a `dead` transport; suppress while
 //!   `working`; a `dormant` session is pinged only when `wake_dormant`.
+//! - Unattached gate (ADR-0032): a runtime that reported `wake_unattached`
+//!   is pinged only while a UI is attached or `wake_unattached` is on.
 //! - `cooldown_seconds` is the floor under the backoff gap.
 
 /// The statuses a runtime may report (ADR-0021), mirrored from
@@ -71,6 +73,13 @@ pub struct WorkerSignals {
     pub open_tasks: i64,
     pub unassigned_tasks: i64,
     pub transport_status: TransportStatus,
+    /// A client with a live UI is attached to the session (ADR-0032); the
+    /// runtime's heartbeat, already expired by the hub when stale.
+    pub attached: bool,
+    /// The runtime's `wake_unattached` report. `None` = the runtime never
+    /// reported it (e.g. the AoE bridge), which keeps the pre-ADR-0032
+    /// behaviour: no gate.
+    pub wake_unattached: Option<bool>,
 }
 
 /// Per-worker ping state, carried across evaluations (persisted by the
@@ -212,6 +221,18 @@ pub fn evaluate(
         _ => {}
     }
 
+    // Unattached gate (ADR-0032): a runtime that reported `wake_unattached`
+    // is not woken while no UI is attached unless it opted in. Stays armed
+    // without touching the backoff, so the first ping fires the moment a UI
+    // attaches.
+    if signals.wake_unattached == Some(false) && !signals.attached {
+        return PingDecision {
+            should_ping: false,
+            reason: Some(reason),
+            bookkeeping: bk,
+            next_eligible_at: None,
+        };
+    }
     // Deliverable (idle, or dormant with wake_dormant).
     let Some(last_ping_at) = bk.last_ping_at else {
         // First ping of this arm fires immediately.
@@ -278,6 +299,8 @@ mod tests {
             open_tasks: 0,
             unassigned_tasks: 0,
             transport_status: TransportStatus::Idle,
+            attached: false,
+            wake_unattached: None,
         }
     }
 
@@ -621,6 +644,126 @@ mod tests {
                 unread_messages: 1,
                 transport_status: TransportStatus::Dead,
                 ..sig()
+            },
+            FRESH,
+            100,
+        );
+        assert!(!d.should_ping);
+    }
+
+    // ── unattached gate (ADR-0032) ───────────────────────────────────
+    fn unread_sig() -> WorkerSignals {
+        WorkerSignals {
+            unread_messages: 1,
+            ..sig()
+        }
+    }
+
+    #[test]
+    fn idle_unattached_without_wake_unattached_does_not_ping_but_stays_armed() {
+        let d = evaluate(
+            &cfg(),
+            &WorkerSignals {
+                wake_unattached: Some(false),
+                attached: false,
+                ..unread_sig()
+            },
+            FRESH,
+            100,
+        );
+        assert!(!d.should_ping);
+        assert_eq!(d.reason, Some(Reason::UnreadMessages));
+        assert_eq!(d.bookkeeping.armed_since, Some(100), "stays armed");
+    }
+
+    #[test]
+    fn gated_tick_does_not_advance_backoff_so_attaching_pings_immediately() {
+        let gated = evaluate(
+            &cfg(),
+            &WorkerSignals {
+                wake_unattached: Some(false),
+                attached: false,
+                ..unread_sig()
+            },
+            FRESH,
+            100,
+        );
+        assert_eq!(gated.bookkeeping.ping_count, 0);
+        assert_eq!(gated.bookkeeping.last_ping_at, None);
+        // A TUI attaches later: the first ping of the arm fires at once,
+        // not after a backoff gap earned while it was gated.
+        let attached = evaluate(
+            &cfg(),
+            &WorkerSignals {
+                wake_unattached: Some(false),
+                attached: true,
+                ..unread_sig()
+            },
+            gated.bookkeeping,
+            700,
+        );
+        assert!(attached.should_ping);
+        assert_eq!(attached.bookkeeping.ping_count, 1);
+    }
+
+    #[test]
+    fn idle_attached_pings_even_with_wake_unattached_off() {
+        let d = evaluate(
+            &cfg(),
+            &WorkerSignals {
+                wake_unattached: Some(false),
+                attached: true,
+                ..unread_sig()
+            },
+            FRESH,
+            100,
+        );
+        assert!(d.should_ping);
+    }
+
+    #[test]
+    fn idle_unattached_pings_when_wake_unattached_is_on() {
+        let d = evaluate(
+            &cfg(),
+            &WorkerSignals {
+                wake_unattached: Some(true),
+                attached: false,
+                ..unread_sig()
+            },
+            FRESH,
+            100,
+        );
+        assert!(d.should_ping);
+    }
+
+    #[test]
+    fn runtime_that_never_reported_wake_unattached_keeps_the_legacy_behaviour() {
+        // The AoE bridge does not send the field: no gate, as before ADR-0032.
+        let d = evaluate(
+            &cfg(),
+            &WorkerSignals {
+                wake_unattached: None,
+                attached: false,
+                ..unread_sig()
+            },
+            FRESH,
+            100,
+        );
+        assert!(d.should_ping);
+    }
+
+    #[test]
+    fn dormant_with_wake_dormant_is_still_gated_when_unattached() {
+        let d = evaluate(
+            &DeliveryPolicyConfig {
+                wake_dormant: true,
+                ..cfg()
+            },
+            &WorkerSignals {
+                transport_status: TransportStatus::Dormant,
+                wake_unattached: Some(false),
+                attached: false,
+                ..unread_sig()
             },
             FRESH,
             100,

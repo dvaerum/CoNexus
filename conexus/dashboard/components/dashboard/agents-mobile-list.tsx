@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { agentPresence, type Agent } from "@/lib/api"
-import { transportStatusBadge } from "@/lib/status"
+import { transportStatusBadge, unattachedDeliveryBadge } from "@/lib/status"
 import {
   PRESENCE_LABEL,
   PRESENCE_TONE,
@@ -63,6 +63,8 @@ export function AgentMobileCard({
   // ADR-0021 — delivery transport liveness (distinct from presence);
   // null when no delivery transport has reported for this agent.
   const transport = transportStatusBadge(agent.transport_status)
+  // ADR-0032 — unattached-delivery report; null unless the runtime reports it.
+  const unattached = unattachedDeliveryBadge(agent)
   return (
     <li
       onClick={() => openView(agent)}
@@ -106,6 +108,18 @@ export function AgentMobileCard({
             )}
           >
             {transport.label}
+          </Badge>
+        )}
+        {unattached && (
+          <Badge
+            variant="outline"
+            title={unattached.title}
+            className={cn(
+              "shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-md uppercase tracking-wider",
+              unattached.className,
+            )}
+          >
+            {unattached.label}
           </Badge>
         )}
         {!isTerminated && agent.auto_event_loop === false && (

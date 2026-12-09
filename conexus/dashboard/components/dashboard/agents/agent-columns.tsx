@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { agentPresence, type Agent, type Task } from "@/lib/api"
-import { transportStatusBadge } from "@/lib/status"
+import { transportStatusBadge, unattachedDeliveryBadge } from "@/lib/status"
 import { useAgentTasks } from "@/lib/queries/all-data"
 import type { Column } from "@/components/dashboard/shared/responsive-data-table"
 import {
@@ -282,6 +282,8 @@ export function useAgentColumns(handlers: AgentRowHandlers): Column<Agent>[] {
         // ADR-0021 — delivery transport liveness. Separate axis from presence;
         // null when no delivery transport has reported for this agent.
         const transport = transportStatusBadge(agent.transport_status)
+        // ADR-0032 — unattached-delivery report; null unless the runtime reports it.
+        const unattached = unattachedDeliveryBadge(agent)
         return (
           // `flex-wrap` + `min-w-0` are load-bearing, not cosmetic:
           // every <Badge> carries `shrink-0 whitespace-nowrap` from
@@ -330,6 +332,18 @@ export function useAgentColumns(handlers: AgentRowHandlers): Column<Agent>[] {
                 )}
               >
                 {transport.label}
+              </Badge>
+            )}
+            {unattached && (
+              <Badge
+                variant="outline"
+                title={unattached.title}
+                className={cn(
+                  "text-xs font-semibold px-3 py-1.5 rounded-md max-w-full",
+                  unattached.className,
+                )}
+              >
+                {unattached.label}
               </Badge>
             )}
             {isNewAgent(agent) && (

@@ -80,16 +80,24 @@ let
   ];
   pluginId = "dev.dvaerum.conexus-delivery";
 
-  pluginTree = pkgs.runCommand "aoe-bridge-plugin-tree" {
-    passthru = {
-      inherit worker manifestHash capabilities pluginId;
-    };
-  } ''
-    mkdir -p "$out/bin"
-    cp ${manifestFile} "$out/aoe-plugin.toml"
-    cp ${bridgeSrc}/README.md "$out/README.md"
-    ln -s ${lib.getExe worker} "$out/${workerRel}"
-  '';
+  pluginTree =
+    pkgs.runCommand "aoe-bridge-plugin-tree"
+      {
+        passthru = {
+          inherit
+            worker
+            manifestHash
+            capabilities
+            pluginId
+            ;
+        };
+      }
+      ''
+        mkdir -p "$out/bin"
+        cp ${manifestFile} "$out/aoe-plugin.toml"
+        cp ${bridgeSrc}/README.md "$out/README.md"
+        ln -s ${lib.getExe worker} "$out/${workerRel}"
+      '';
 in
 {
   inherit worker pluginTree;

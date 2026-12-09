@@ -15,7 +15,13 @@
   # nix/aoe-bridge.nix with the same crane setup.
   inputs.crane.url = "github:ipetkov/crane";
 
-  outputs = { self, nixpkgs, crane, ... }:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      crane,
+      ...
+    }:
     let
       system = "x86_64-linux";
 
@@ -89,61 +95,81 @@
       # only one derivation. `mode` is still threaded through for
       # nix/vm.nix's own function-signature compatibility with
       # nix/vm-dev.nix, which imports the same file directly.
-      vmMulti = (lib.nixosSystem {
-        inherit system;
-        # specialArgs are the only way to thread arbitrary attrs into
-        # the module function signatures. _module.args works too but
-        # is more verbose and would require declaring them as options.
-        specialArgs = {
-          src = self;
-          mode = "multi";
-          craneLib = crane.mkLib pkgs;
-        };
-        modules = [ ./nix/vm.nix ];
-      }).config.system.build.vm;
+      vmMulti =
+        (lib.nixosSystem {
+          inherit system;
+          # specialArgs are the only way to thread arbitrary attrs into
+          # the module function signatures. _module.args works too but
+          # is more verbose and would require declaring them as options.
+          specialArgs = {
+            src = self;
+            mode = "multi";
+            craneLib = crane.mkLib pkgs;
+          };
+          modules = [ ./nix/vm.nix ];
+        }).config.system.build.vm;
 
       # Path B interactive sandbox VM (feat/agent-select-dropdown).
       # Same shape as vmMulti but with host:18080 → guest:1337
       # forwardPort and a first-boot seed dataset (Admin + one live
       # + one terminated worker) for dashboard E2E acceptance via
       # Firefox-MCP. See nix/vm-dev.nix for the rationale.
-      vmDev = (lib.nixosSystem {
-        inherit system;
-        specialArgs = {
-          src = self;
-          craneLib = crane.mkLib pkgs;
-        };
-        modules = [ ./nix/vm-dev.nix ];
-      }).config.system.build.vm;
+      vmDev =
+        (lib.nixosSystem {
+          inherit system;
+          specialArgs = {
+            src = self;
+            craneLib = crane.mkLib pkgs;
+          };
+          modules = [ ./nix/vm-dev.nix ];
+        }).config.system.build.vm;
 
       # Wrapper script: bind-mounts the persist dir, launches qemu.
-      runScript = pkgs.runCommand "conexus-vm-run" {
-        nativeBuildInputs = [ pkgs.makeWrapper ];
-      } ''
-        mkdir -p $out/bin
-        substitute ${./nix/run-vm.sh} $out/bin/conexus \
-          --replace-fail "@VM_MULTI@" "${vmMulti}"
-        chmod +x $out/bin/conexus
-        # Ensure qemu + coreutils are on PATH for the run-*-vm script.
-        wrapProgram $out/bin/conexus \
-          --prefix PATH : ${lib.makeBinPath [ pkgs.qemu pkgs.coreutils pkgs.bash ]}
-      '';
+      runScript =
+        pkgs.runCommand "conexus-vm-run"
+          {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+          }
+          ''
+            mkdir -p $out/bin
+            substitute ${./nix/run-vm.sh} $out/bin/conexus \
+              --replace-fail "@VM_MULTI@" "${vmMulti}"
+            chmod +x $out/bin/conexus
+            # Ensure qemu + coreutils are on PATH for the run-*-vm script.
+            wrapProgram $out/bin/conexus \
+              --prefix PATH : ${
+                lib.makeBinPath [
+                  pkgs.qemu
+                  pkgs.coreutils
+                  pkgs.bash
+                ]
+              }
+          '';
 
       # Path B sandbox runner — parallel to runScript above, but
       # points at the host:18080 vm-dev derivation. Distinct binary
       # name so a developer can `nix run .#vm-dev` without
       # conflicting with `nix run .#` (which targets vmMulti on
       # host:5454).
-      runScriptDev = pkgs.runCommand "conexus-vm-dev-run" {
-        nativeBuildInputs = [ pkgs.makeWrapper ];
-      } ''
-        mkdir -p $out/bin
-        substitute ${./nix/run-vm-dev.sh} $out/bin/conexus-vm-dev \
-          --replace-fail "@VM_DEV@" "${vmDev}"
-        chmod +x $out/bin/conexus-vm-dev
-        wrapProgram $out/bin/conexus-vm-dev \
-          --prefix PATH : ${lib.makeBinPath [ pkgs.qemu pkgs.coreutils pkgs.bash ]}
-      '';
+      runScriptDev =
+        pkgs.runCommand "conexus-vm-dev-run"
+          {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+          }
+          ''
+            mkdir -p $out/bin
+            substitute ${./nix/run-vm-dev.sh} $out/bin/conexus-vm-dev \
+              --replace-fail "@VM_DEV@" "${vmDev}"
+            chmod +x $out/bin/conexus-vm-dev
+            wrapProgram $out/bin/conexus-vm-dev \
+              --prefix PATH : ${
+                lib.makeBinPath [
+                  pkgs.qemu
+                  pkgs.coreutils
+                  pkgs.bash
+                ]
+              }
+          '';
 
       # `nix run .#capture-vm-dev-fixture -- <name>` — reproducible
       # generator for the vm-dev preload fixtures. Boots the ephemeral
@@ -151,20 +177,31 @@
       # REST API, quiesces the SQLite DBs over the dev-mode SSH, and
       # writes nix/vm-dev/fixtures/<name>.tar.zst. See
       # nix/vm-dev/fixtures/README.md.
-      captureFixture = pkgs.runCommand "conexus-capture-vm-dev-fixture" {
-        nativeBuildInputs = [ pkgs.makeWrapper ];
-      } ''
-        mkdir -p $out/bin
-        substitute ${./nix/capture-vm-dev-fixture.sh} $out/bin/capture-vm-dev-fixture \
-          --replace-fail "@VM_DEV_RUN@" "${runScriptDev}/bin/conexus-vm-dev"
-        chmod +x $out/bin/capture-vm-dev-fixture
-        wrapProgram $out/bin/capture-vm-dev-fixture \
-          --prefix PATH : ${lib.makeBinPath [
-            pkgs.bash pkgs.coreutils pkgs.curl pkgs.python3
-            pkgs.openssh pkgs.sshpass pkgs.zstd
-          ]}
-      '';
-    in {
+      captureFixture =
+        pkgs.runCommand "conexus-capture-vm-dev-fixture"
+          {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+          }
+          ''
+            mkdir -p $out/bin
+            substitute ${./nix/capture-vm-dev-fixture.sh} $out/bin/capture-vm-dev-fixture \
+              --replace-fail "@VM_DEV_RUN@" "${runScriptDev}/bin/conexus-vm-dev"
+            chmod +x $out/bin/capture-vm-dev-fixture
+            wrapProgram $out/bin/capture-vm-dev-fixture \
+              --prefix PATH : ${
+                lib.makeBinPath [
+                  pkgs.bash
+                  pkgs.coreutils
+                  pkgs.curl
+                  pkgs.python3
+                  pkgs.openssh
+                  pkgs.sshpass
+                  pkgs.zstd
+                ]
+              }
+          '';
+    in
+    {
       # ── packages ────────────────────────────────────────────────
       # The Python `conexus` / `conexus-router-wrapper` outputs
       # (buildPythonApplication over the now-deleted `conexus/app`+
@@ -197,6 +234,25 @@
         # buildable/cacheable like every other CoNexus binary.
         conexus-daemon-agent = conexusPkgs.conexusDaemonAgent;
         conexus-daemon-agent-wrapper = conexusPkgs.conexusDaemonAgentWrapper;
+
+        # OpenCode plugin (ADR-0032). OpenCode loads TypeScript as-is, so this
+        # is a source selection (package.json + src/, without the tests), not
+        # a build. Point `plugins` in opencode.json at the store path.
+        # A real directory on purpose: OpenCode 2.4.6 does not load a plugin
+        # whose entries are symlinks (so no `linkFarm`).
+        opencode-plugin = pkgs.stdenvNoCC.mkDerivation {
+          name = "opencode-plugin";
+          src = pkgs.lib.fileset.toSource {
+            root = ./opencode-plugin;
+            fileset = pkgs.lib.fileset.difference ./opencode-plugin (
+              pkgs.lib.fileset.fileFilter (f: pkgs.lib.hasSuffix ".test.ts" f.name) ./opencode-plugin
+            );
+          };
+          dontConfigure = true;
+          dontBuild = true;
+          dontFixup = true;
+          installPhase = "cp -r . $out";
+        };
 
         aoe-bridge-plugin = aoeBridgePkgs.pluginTree;
         aoe-bridge-worker = aoeBridgePkgs.worker;
@@ -252,31 +308,31 @@
       # (defaults to their own `pkgs`, but is itself overridable) --
       # never this flake's own fixed x86_64-linux `pkgs`, which would
       # silently be wrong for a consumer on a different system.
-      homeModules.default = { config, ... }: let
-        conexusPkgsFor = import ./nix/conexus.nix {
-          pkgs = config.services.conexus.pkgs;
-          inherit lib;
-          src = self;
-          craneLib = crane.mkLib config.services.conexus.pkgs;
+      homeModules.default =
+        { config, ... }:
+        let
+          conexusPkgsFor = import ./nix/conexus.nix {
+            pkgs = config.services.conexus.pkgs;
+            inherit lib;
+            src = self;
+            craneLib = crane.mkLib config.services.conexus.pkgs;
+          };
+        in
+        {
+          imports = [ ./nix/home-manager-module.nix ];
+          services.conexus.source = lib.mkDefault self;
+          services.conexus.conexusLauncherPackage = lib.mkDefault conexusPkgsFor.conexusLauncher;
+          # Auto-wired -- see this option's own doc in
+          # home-manager-module.nix for why a daemon-agent instance
+          # carries none of the router's former port-collision risk.
+          services.conexus.conexusDaemonAgentPackage = lib.mkDefault conexusPkgsFor.conexusDaemonAgentWrapper;
+          # Auto-wired too, now that conexus-router is the ONLY router
+          # implementation (the Python router it used to risk racing for
+          # the port was retired together with `router.impl` -- see
+          # `conexusRouterPackage`'s own doc in home-manager-module.nix
+          # for the before/after reasoning).
+          services.conexus.conexusRouterPackage = lib.mkDefault conexusPkgsFor.conexusRouterWrapper;
         };
-      in {
-        imports = [ ./nix/home-manager-module.nix ];
-        services.conexus.source = lib.mkDefault self;
-        services.conexus.conexusLauncherPackage =
-          lib.mkDefault conexusPkgsFor.conexusLauncher;
-        # Auto-wired -- see this option's own doc in
-        # home-manager-module.nix for why a daemon-agent instance
-        # carries none of the router's former port-collision risk.
-        services.conexus.conexusDaemonAgentPackage =
-          lib.mkDefault conexusPkgsFor.conexusDaemonAgentWrapper;
-        # Auto-wired too, now that conexus-router is the ONLY router
-        # implementation (the Python router it used to risk racing for
-        # the port was retired together with `router.impl` -- see
-        # `conexusRouterPackage`'s own doc in home-manager-module.nix
-        # for the before/after reasoning).
-        services.conexus.conexusRouterPackage =
-          lib.mkDefault conexusPkgsFor.conexusRouterWrapper;
-      };
       homeModules.conexus = self.homeModules.default;
 
       # ── NixOS module ─────────────────────────────────────────────

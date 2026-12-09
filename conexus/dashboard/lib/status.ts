@@ -71,3 +71,36 @@ export function transportStatusBadge(
   if (!status) return null
   return TRANSPORT_STATUS_CONFIG[status] ?? null
 }
+
+/**
+ * ADR-0032 unattached-delivery report → badge. Shown next to the
+ * transport-status badge only for runtimes that report
+ * `wake_unattached` (null/absent → nothing, so AoE rows are unchanged).
+ *   attached            → primary  (a client UI is attached)
+ *   unattached, wakes   → warning  (no UI, deliveries still wake it)
+ *   unattached, waits   → muted    (no UI, deliveries held until one attaches)
+ */
+export function unattachedDeliveryBadge(
+  agent: Pick<Agent, "wake_unattached" | "attached">,
+): { label: string; className: string; title: string } | null {
+  if (agent.wake_unattached == null) return null
+  if (agent.attached) {
+    return {
+      label: "UI ATTACHED",
+      className: "bg-primary/15 text-primary border-primary/30",
+      title: "A client UI is attached to this session",
+    }
+  }
+  if (agent.wake_unattached) {
+    return {
+      label: "WAKES UNATTACHED",
+      className: "bg-warning/15 text-warning border-warning/30",
+      title: "No UI attached; deliveries still wake this session (wakeUnattached on)",
+    }
+  }
+  return {
+    label: "WAITING FOR UI",
+    className: "bg-muted/50 text-muted-foreground border-border",
+    title: "No UI attached; deliveries are held until one attaches (wakeUnattached off)",
+  }
+}

@@ -1,4 +1,5 @@
 pub mod capability;
+pub mod delivery_text;
 pub mod principal;
 pub mod schema_limits;
 pub mod settings_schema;

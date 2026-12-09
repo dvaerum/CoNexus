@@ -91,6 +91,11 @@ pub struct Frame {
     /// Present only when `reason == "directive_due"` (ADR-0026).
     #[serde(default)]
     pub directive: Option<DirectiveEvent>,
+    /// The server-rendered nudge (ADR-0032). When present and non-blank it is
+    /// shown instead of this crate's own rendering, which stays as the
+    /// fallback for a server that predates the field.
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 /// Parse one SSE `data:` payload into a [`Frame`].
@@ -199,6 +204,16 @@ fn sanitize_for_pane(s: &str) -> String {
 /// other three reasons that folding it into their shared accumulation
 /// logic below would be more confusing than a second, short branch.
 pub fn render_skinny(f: &Frame) -> String {
+    if let Some(text) = f.text.as_deref().filter(|t| !t.trim().is_empty()) {
+        // Sanitise per line: the server already did, but this text is injected
+        // into a real pty, so a server bug must not become a terminal escape.
+        // Newlines between lines are kept, everything else is folded.
+        return text
+            .split('\n')
+            .map(sanitize_for_pane)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     if f.reason == "directive_due" || f.reason == "poke_due" {
         let prompt = f
             .directive
@@ -569,5 +584,54 @@ mod tests {
         ));
         let out = render_skinny(&f);
         assert!(out.contains("… and 5 more"));
+    }
+
+    // ── server-rendered text (ADR-0032) ──────────────────────────────
+    #[test]
+    fn prefers_the_servers_text_over_its_own_rendering() {
+        let f = frame_json(
+            r#"{"type":"delivery","reason":"unread_messages","unread_count":1,"task_count":0,
+                "unread_messages":[{"message_id":"m1","sender_id":"a","subject":"s"}],
+                "text":"[conexus delivery] from the server\nsecond line"}"#,
+        );
+        assert_eq!(
+            render_skinny(&f),
+            "[conexus delivery] from the server\nsecond line"
+        );
+    }
+
+    #[test]
+    fn server_text_is_still_stripped_of_terminal_control_codes() {
+        // The bridge injects this into a real pty, so a compromised or buggy
+        // server must not be able to send escape sequences through `text`.
+        let f = frame_json(
+            "{\"reason\":\"poke_due\",\"text\":\"line1\\u001b[31m red \\u202e rtl\\nline2\\u009b\"}",
+        );
+        let out = render_skinny(&f);
+        assert!(
+            !out.contains('\u{1b}') && !out.contains('\u{202e}') && !out.contains('\u{9b}'),
+            "{out:?}"
+        );
+        assert_eq!(
+            out.lines().count(),
+            2,
+            "newlines between lines are kept: {out:?}"
+        );
+    }
+
+    #[test]
+    fn falls_back_to_its_own_rendering_without_server_text() {
+        let f = frame_json(
+            r#"{"reason":"unfinished_tasks","unread_count":0,"task_count":1,"open_tasks":[{"task_id":"t1","title":"x","status":"open"}]}"#,
+        );
+        assert!(render_skinny(&f).contains("1 open task(s) assigned to you."));
+    }
+
+    #[test]
+    fn an_empty_server_text_falls_back_to_its_own_rendering() {
+        let f = frame_json(
+            r#"{"reason":"unfinished_tasks","task_count":1,"text":"   ","open_tasks":[{"task_id":"t1","title":"x","status":"open"}]}"#,
+        );
+        assert!(render_skinny(&f).contains("1 open task(s) assigned to you."));
     }
 }

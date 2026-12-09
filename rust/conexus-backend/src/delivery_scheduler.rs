@@ -193,11 +193,14 @@ async fn signals_for(
     // A connected worker that hasn't reported status yet is treated as
     // idle (deliverable); an explicit report overrides.
     let status = TransportStatus::from_report(transport.get_status(agent_id).as_deref());
+    let gate = transport.gate(agent_id);
     WorkerSignals {
         unread_messages: unread,
         open_tasks,
         unassigned_tasks: unassigned,
         transport_status: status,
+        attached: gate.attached,
+        wake_unattached: gate.wake_unattached,
     }
 }
 
@@ -734,6 +737,8 @@ mod tests {
             open_tasks: 0,
             unassigned_tasks: 0,
             transport_status: TransportStatus::Idle,
+            attached: false,
+            wake_unattached: None,
         };
         let first = state.evaluate("bob", &config, &signals, 100);
         assert!(first.should_ping);
