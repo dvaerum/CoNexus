@@ -1,4 +1,8 @@
-{ pkgs, lib, src }:
+{
+  pkgs,
+  lib,
+  src,
+}:
 
 # Production package set for the conexus home-manager module.
 #
@@ -63,7 +67,7 @@ let
     # upstream (rare). On hash mismatch, nix prints the correct
     # value; paste it here (or run `nix run nixpkgs#prefetch-npm-deps --
     # conexus/dashboard/package-lock.json`).
-    npmDepsHash = "sha256-bJJXdt8/Q16htN4FfYHUr4zMsbcI/Opizzn4Xss/VEc=";
+    npmDepsHash = "sha256-Am+1Z7rXTSFvBbdWMiITxlU4MyhY/hKWYcXOaR08BwY=";
     NEXT_PUBLIC_AUTO_CONNECT = "false";
     NEXT_PUBLIC_DEFAULT_SERVER_HOST = "";
     NEXT_PUBLIC_DEFAULT_SERVER_PORT = "";
@@ -82,7 +86,7 @@ let
     dontFixup = true;
   };
 
-  conexusDaemonAgentPrecompactHook = pkgs.runCommand "conexus-daemon-agent-precompact-hook" {} ''
+  conexusDaemonAgentPrecompactHook = pkgs.runCommand "conexus-daemon-agent-precompact-hook" { } ''
     mkdir -p $out/bin
     substitute ${./conexus-daemon-agent-precompact-hook.sh.in} \
       $out/bin/conexus-daemon-agent-precompact-hook \
@@ -92,8 +96,10 @@ let
     chmod +x $out/bin/conexus-daemon-agent-precompact-hook
   '';
 
-in {
+in
+{
   inherit
     conexusDashboard
-    conexusDaemonAgentPrecompactHook;
+    conexusDaemonAgentPrecompactHook
+    ;
 }
