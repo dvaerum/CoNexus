@@ -116,7 +116,9 @@ workspace. No WASM.
 A thin local MCP server declaring `experimental['claude/channel']` reads the same SSE stream and emits
 `notifications/claude/channel` with the server-rendered text. Research preview: custom channels need
 `--dangerously-load-development-channels server:<name>`, ignored in `-p` mode, and there is no ack.
-Specified here and untested; deferred as a future TODO, not part of the first delivery.
+Specified here and untested; deferred as a future TODO, not part of the first delivery. It is blocked on
+anthropics/claude-code#44380 (open): a channel message is shown but does not wake an idle session, and waking
+idle sessions is what delivery is for. Revisit when that is fixed.
 
 ### 7. Packaging
 
@@ -149,6 +151,7 @@ change (ADR-0029). npm publishing is later.
 | TUI: slash command, `ui.dialog.prompt`, sidebar slot (`props.sessionID`), `ui.router.current()`, RPC to server part | 2.4.1 and 2.4.6 |
 | Plugin-created forms lack `location` on `form.created`; REST-created forms render live | event stream compared; web and TUI |
 | End to end with the real plugin and a fake CoNexus: wizard, native MCP with the token, stream, status and `attached` heartbeat, frame text reaching the model, idle-and-unattached frames dropped, other sessions blocked with the catalog line hidden, session delete releasing the claim (`dead` posted, stream closed) | 2.4.6 |
+| Same flow on the version nixpkgs ships, with the plugin loaded as `file://<nix store path>` (as home-manager does): wizard in the TUI, native MCP with the token, stream, status and `attached` heartbeat, frame text reaching the model, an idle-and-unattached frame dropped, the owner's tool call reaching CoNexus while another session is blocked with the catalog line hidden. Session delete releasing the claim was not rerun | 2.4.1 |
 | Against the real router and backend (throwaway project, real `rmcp` endpoint): the plugin's MCP client lists all 31 tools; OpenCode's own MCP client connects; the owner calls a real tool through Code Mode, another session is blocked; the status POST accepts and echoes `wake_unattached`/`attached`; the real scheduler pushes a frame with the server-rendered `text`, holds it for 20 s while `attached:false` and `wake_unattached:false`, and sends it within one tick of attaching | 2.4.6, `conexus-router`/`conexus-backend` from this branch |
 | Desktop: runs via `appimage-run` with `--no-sandbox --ozone-platform=wayland --disable-gpu --disable-features=WaylandWpColorManagerV1`; server part loads | 2.4.6 AppImage in an isolated session |
 
