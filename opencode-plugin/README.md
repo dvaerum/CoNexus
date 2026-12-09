@@ -14,7 +14,7 @@ store path, or a checkout of this directory, to `plugins` in `opencode.json`:
 { "plugins": ["/nix/store/…-opencode-plugin"] }
 ```
 
-Needs OpenCode v2 (tested on 2.4.1 and 2.4.6). Restart OpenCode after changing
+Needs OpenCode v2 (the connect, delivery and blocking flow was run on 2.4.1 and 2.4.6). Restart OpenCode after changing
 the plugin set; a long-running session keeps the plugins it started with.
 
 ## Use
