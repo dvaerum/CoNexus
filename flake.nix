@@ -200,6 +200,24 @@
                 ]
               }
           '';
+      # OpenCode plugin (ADR-0032). OpenCode loads TypeScript as-is, so this
+      # is a source selection (package.json + src/, without the tests), not
+      # a build. Point `plugins` in opencode.json at the store path.
+      # A real directory on purpose: OpenCode 2.4.6 does not load a plugin
+      # whose entries are symlinks (so no `linkFarm`).
+      opencodePlugin = p: p.stdenvNoCC.mkDerivation {
+        name = "opencode-plugin";
+        src = p.lib.fileset.toSource {
+          root = ./opencode-plugin;
+          fileset = p.lib.fileset.difference ./opencode-plugin (
+            p.lib.fileset.fileFilter (f: p.lib.hasSuffix ".test.ts" f.name) ./opencode-plugin
+          );
+        };
+        dontConfigure = true;
+        dontBuild = true;
+        dontFixup = true;
+        installPhase = "cp -r . $out";
+      };
     in
     {
       # ── packages ────────────────────────────────────────────────
@@ -235,24 +253,7 @@
         conexus-daemon-agent = conexusPkgs.conexusDaemonAgent;
         conexus-daemon-agent-wrapper = conexusPkgs.conexusDaemonAgentWrapper;
 
-        # OpenCode plugin (ADR-0032). OpenCode loads TypeScript as-is, so this
-        # is a source selection (package.json + src/, without the tests), not
-        # a build. Point `plugins` in opencode.json at the store path.
-        # A real directory on purpose: OpenCode 2.4.6 does not load a plugin
-        # whose entries are symlinks (so no `linkFarm`).
-        opencode-plugin = pkgs.stdenvNoCC.mkDerivation {
-          name = "opencode-plugin";
-          src = pkgs.lib.fileset.toSource {
-            root = ./opencode-plugin;
-            fileset = pkgs.lib.fileset.difference ./opencode-plugin (
-              pkgs.lib.fileset.fileFilter (f: pkgs.lib.hasSuffix ".test.ts" f.name) ./opencode-plugin
-            );
-          };
-          dontConfigure = true;
-          dontBuild = true;
-          dontFixup = true;
-          installPhase = "cp -r . $out";
-        };
+        opencode-plugin = opencodePlugin pkgs;
 
         aoe-bridge-plugin = aoeBridgePkgs.pluginTree;
         aoe-bridge-worker = aoeBridgePkgs.worker;
@@ -264,6 +265,12 @@
         vm-dev-run = runScriptDev;
         capture-vm-dev-fixture = captureFixture;
       };
+
+      # Source-only, so it is arch-independent; exposed for aarch64 consumers
+      # (e.g. a Raspberry Pi home-manager config) that only need this plugin.
+      packages.aarch64-linux.opencode-plugin = opencodePlugin (
+        import nixpkgs { system = "aarch64-linux"; }
+      );
 
       apps.${system} = {
         default = {
