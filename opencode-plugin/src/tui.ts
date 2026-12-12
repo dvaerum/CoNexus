@@ -95,7 +95,7 @@ export default Plugin.define({
             const st = await rpc.state({ dir, sessionID: props.sessionID })
             setText(sidebarText(st))
           } catch {
-            setText("CoNexus\n○ unavailable")
+            setText("CoNexus\n? unavailable")
           }
         }
         void refresh()
@@ -118,14 +118,14 @@ function sidebarText(st: { view: string; wakeUnattached?: boolean }): string {
   const wake = `wake unattached: ${st.wakeUnattached ? "on" : "off"}`
   switch (st.view) {
     case "owner":
-      return `CoNexus\n● connected (folder)\n  ${wake}`
+      return `CoNexus\n✓ connected (folder)\n  ${wake}`
     case "session":
-      return `CoNexus\n● connected (this session)\n  ${wake}`
+      return `CoNexus\n✓ connected (this session)\n  ${wake}`
     case "other":
-      return "CoNexus\n○ held by another session\n  tools hidden here"
+      return "CoNexus\n! held by another session\n  tools hidden here"
     case "unclaimed":
-      return "CoNexus\n○ folder configured\n  no session holds it"
+      return "CoNexus\n… folder configured\n  no session holds it"
     default:
-      return "CoNexus\n○ not connected"
+      return "CoNexus\n✗ not connected"
   }
 }
