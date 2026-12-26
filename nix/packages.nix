@@ -67,7 +67,7 @@ let
     # upstream (rare). On hash mismatch, nix prints the correct
     # value; paste it here (or run `nix run nixpkgs#prefetch-npm-deps --
     # conexus/dashboard/package-lock.json`).
-    npmDepsHash = "sha256-Am+1Z7rXTSFvBbdWMiITxlU4MyhY/hKWYcXOaR08BwY=";
+    npmDepsHash = "sha256-6MgkL5seXHjUyrRJB0/q8tQI+h5AS/vu6yG6JgSAOSo=";
     NEXT_PUBLIC_AUTO_CONNECT = "false";
     NEXT_PUBLIC_DEFAULT_SERVER_HOST = "";
     NEXT_PUBLIC_DEFAULT_SERVER_PORT = "";
