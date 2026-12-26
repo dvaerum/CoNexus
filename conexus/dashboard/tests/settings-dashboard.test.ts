@@ -9,10 +9,11 @@
  *   1. type→widget mapping — every `widget` (and the `type` fallback)
  *      resolves to the right control kind, and each kind renders the
  *      right DOM control.
- *   2. group ordering — the five groups render in the fixed order
- *      (worker_permissions → event_loop → scheduling → agent_profiles →
- *      retention), empty groups dropped, schema order preserved within a
- *      group.
+ *   2. group ordering — the six groups render in the fixed order
+ *      (worker_permissions → event_loop → delivery → scheduling →
+ *      agent_profiles → retention), empty groups dropped, schema order
+ *      preserved within a group, and every group the Rust registry
+ *      defines has a card.
  *   3. tier-gating — a sysadmin-tier entry renders DISABLED (with the
  *      inline note) when the caller is not a sysadmin, and enabled
  *      when they are (fixes the silent-403 mis-tier).
@@ -22,6 +23,8 @@
  * `.ts` test that the vitest react transform handles.
  */
 
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
@@ -189,10 +192,11 @@ describe("int_duration — seconds ⇄ {amount, unit} conversion", () => {
 })
 
 describe("group ordering", () => {
-  it("GROUP_ORDER is the five groups in the specified order", () => {
+  it("GROUP_ORDER is the six groups in the specified order", () => {
     expect(GROUP_ORDER.map((g) => g.group)).toEqual([
       "worker_permissions",
       "event_loop",
+      "delivery",
       "scheduling",
       "agent_profiles",
       "retention",
@@ -200,10 +204,43 @@ describe("group ordering", () => {
     expect(GROUP_ORDER.map((g) => g.title)).toEqual([
       "Worker permissions",
       "Agent event-loop",
+      "Message delivery",
       "Scheduled directives",
       "Agent profiles",
       "Message retention",
     ])
+  })
+
+  // The backend registry owns the group list; GROUP_ORDER only decides
+  // layout. A group the backend defines but GROUP_ORDER omits silently
+  // never renders (the delivery switch was unreachable that way), so
+  // derive the expected set from the Rust enum itself.
+  it("GROUP_ORDER renders every SettingGroup the Rust registry defines", () => {
+    const rustSrc = readFileSync(
+      resolve(
+        __dirname,
+        "../../../rust/conexus-core/src/settings_schema.rs",
+      ),
+      "utf8",
+    )
+    const body = /pub enum SettingGroup \{([^}]*)\}/.exec(rustSrc)?.[1]
+    expect(body, "SettingGroup enum not found in settings_schema.rs").toBeTruthy()
+    const backendGroups = [...body!.matchAll(/^\s*([A-Z][A-Za-z]*),/gm)].map(
+      (m) => m[1]!.replace(/(?<!^)([A-Z])/g, "_$1").toLowerCase(),
+    )
+    expect(backendGroups.length).toBeGreaterThan(0)
+    expect([...GROUP_ORDER.map((g) => g.group)].sort()).toEqual(
+      [...backendGroups].sort(),
+    )
+  })
+
+  it("groupSchema keeps the delivery group, with its help text", () => {
+    const groups = groupSchema([
+      entry({ key: "config_delivery_enabled", group: "delivery" }),
+    ])
+    expect(groups.map((g) => g.group)).toEqual(["delivery"])
+    expect(groups[0]!.description).toMatch(/off by default/i)
+    expect(groups[0]!.description).toMatch(/unread messages/i)
   })
 
   it("groupSchema orders groups canonically regardless of schema order", () => {

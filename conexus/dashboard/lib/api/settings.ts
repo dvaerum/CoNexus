@@ -28,7 +28,13 @@ export interface SettingsSchemaEntry {
   type: 'bool' | 'int' | 'string' | 'secret'
   default: unknown
   tier: 'operator' | 'sysadmin'
-  group: 'worker_permissions' | 'event_loop' | 'retention' | 'agent_profiles' | 'scheduling'
+  group:
+    | 'worker_permissions'
+    | 'event_loop'
+    | 'retention'
+    | 'agent_profiles'
+    | 'scheduling'
+    | 'delivery'
   title: string
   description: string
   widget:

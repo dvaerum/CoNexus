@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch"
 import {
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -205,13 +206,22 @@ export function widgetKindFor(entry: SettingsSchemaEntry): WidgetKind {
 // Groups render as one Card each, in this fixed order with these
 // titles (data-driven grouping — the schema's `group` field decides
 // which card an entry lands in; entry order within a group is the
-// schema's order).
+// schema's order). A group missing from this list never renders, so
+// tests/settings-dashboard.test.ts checks it against the Rust
+// `SettingGroup` enum.
 export const GROUP_ORDER: ReadonlyArray<{
   group: SettingsSchemaEntry["group"]
   title: string
+  description?: string
 }> = [
   { group: "worker_permissions", title: "Worker permissions" },
   { group: "event_loop", title: "Agent event-loop" },
+  {
+    group: "delivery",
+    title: "Message delivery",
+    description:
+      "Off by default. When enabled, CoNexus pushes a short notification to connected delivery clients (for example the OpenCode plugin) when an agent has unread messages or other pending work, so a session that is not polling still gets woken. Turn on “Fallback delivery channel” to activate it; the switches below choose what counts as pending work.",
+  },
   { group: "scheduling", title: "Scheduled directives" },
   { group: "agent_profiles", title: "Agent profiles" },
   { group: "retention", title: "Message retention" },
@@ -220,15 +230,17 @@ export const GROUP_ORDER: ReadonlyArray<{
 export interface SettingsGroup {
   group: SettingsSchemaEntry["group"]
   title: string
+  description?: string
   entries: SettingsSchemaEntry[]
 }
 
 // Partition the flat schema into the canonical group order, preserving
 // schema order within each group and dropping groups with no entries.
 export function groupSchema(schema: SettingsSchemaEntry[]): SettingsGroup[] {
-  return GROUP_ORDER.map(({ group, title }) => ({
+  return GROUP_ORDER.map(({ group, title, description }) => ({
     group,
     title,
+    description,
     entries: schema.filter((e) => e.group === group),
   })).filter((g) => g.entries.length > 0)
 }
@@ -248,7 +260,7 @@ export function isTierLocked(
 // "(using default: …)" hint on entries not yet present in the store.
 function formatDefault(entry: SettingsSchemaEntry): string {
   const kind = widgetKindFor(entry)
-  if (kind === "switch") return Boolean(entry.default) ? "allow" : "deny"
+  if (kind === "switch") return Boolean(entry.default) ? "on" : "off"
   if (kind === "int_days") {
     return Number(entry.default) === 0
       ? "keep forever"
@@ -461,6 +473,7 @@ export function SettingsDashboard() {
         <Card key={g.group}>
           <CardHeader>
             <CardTitle className="text-base">{g.title}</CardTitle>
+            {g.description && <CardDescription>{g.description}</CardDescription>}
           </CardHeader>
           <CardContent className="space-y-4">
             {g.entries.map((entry) => (
