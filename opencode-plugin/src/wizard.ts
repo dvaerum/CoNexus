@@ -28,8 +28,9 @@ export type Api = {
 
 const URL_PLACEHOLDER = "http://localhost:5454/conexus/mcp/<project>"
 
-// The explanation is in the title because a select row is clipped to the dialog width (20-30 characters of
-// description on a normal terminal), while the title wraps and keeps its line breaks.
+// Every select explains its options in the title, never in an option description: a row is clipped to the
+// dialog width (20-30 characters of description on a normal terminal), while the title wraps and keeps its
+// line breaks.
 async function askWake(ui: Ui): Promise<boolean | undefined> {
   const wake = await ui.select({
     title:
@@ -71,10 +72,11 @@ async function connectWizard(ui: Ui, api: Api, where: Where, fixedScope: "sessio
   const scope =
     fixedScope ??
     ((await ui.select({
-      title: "Connect to CoNexus",
+      title:
+        "Connect to CoNexus\n\nThis folder: one agent for every session in this folder, one session at a time.\n\nThis session only: this session gets its own agent and token.",
       options: [
-        { title: "This folder", value: "directory", description: "One agent for every session in this folder, one session at a time" },
-        { title: "This session only", value: "session", description: "This session gets its own agent and token" },
+        { title: "This folder", value: "directory" },
+        { title: "This session only", value: "session" },
       ],
     })) as "directory" | "session" | undefined)
   if (scope === undefined) return
@@ -94,7 +96,7 @@ async function connectedMenu(ui: Ui, api: Api, where: Where, st: StateInfo): Pro
     options: [
       { title: "Test connection", value: "test" },
       { title: "Change URL and token", value: "credentials" },
-      { title: `Wake when unattached: ${st.wakeUnattached ? "on" : "off"}`, value: "wake", description: "Change whether idle sessions with no UI may be woken" },
+      { title: `Wake when unattached: ${st.wakeUnattached ? "on" : "off"}`, value: "wake" },
       { title: "Disconnect", value: "disconnect" },
       { title: "Close", value: "close" },
     ],
@@ -120,10 +122,11 @@ async function connectedMenu(ui: Ui, api: Api, where: Where, st: StateInfo): Pro
 
 async function otherMenu(ui: Ui, api: Api, where: Where): Promise<void> {
   const choice = await ui.select({
-    title: "CoNexus: held by another session in this folder",
+    title:
+      "CoNexus: held by another session in this folder\n\nTake over: the other session loses the CoNexus tools and its deliveries.\n\nConnect separately: this session gets its own agent and token.",
     options: [
-      { title: "Take over for this session", value: "takeover", description: "The other session loses the CoNexus tools and its deliveries" },
-      { title: "Connect this session separately", value: "separate", description: "Its own agent and token" },
+      { title: "Take over for this session", value: "takeover" },
+      { title: "Connect this session separately", value: "separate" },
       { title: "Close", value: "close" },
     ],
   })

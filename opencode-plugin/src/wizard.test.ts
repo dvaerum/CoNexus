@@ -67,6 +67,64 @@ test("the wakeUnattached explanation is in the question's own title, not in clip
   assert.deepEqual(wake.options.map((x) => x.description), [undefined, undefined])
 })
 
+// Observed in a 110-column TUI: a description is cut at the row's right edge after about 20-30 characters,
+// without an ellipsis. Anything longer than this belongs in the select's title, which wraps.
+const MAX_DESCRIPTION = 20
+const SELECT_PATHS: Array<{ view: StateInfo["view"]; answers: Array<string | undefined> }> = [
+  { view: "free", answers: ["directory", URL, "tok", "off"] },
+  { view: "owner", answers: ["wake", "on"] },
+  { view: "session", answers: ["close"] },
+  { view: "other", answers: ["separate", URL, "tok", "off"] },
+  { view: "unclaimed", answers: ["close"] },
+]
+
+test("no select option carries a description that a dialog row would clip", async () => {
+  const seen: Array<Parameters<Ui["select"]>[0]> = []
+  for (const { view, answers } of SELECT_PATHS) {
+    const s = script(answers)
+    const orig = s.ui.select
+    s.ui.select = async (o) => (seen.push(o), orig(o))
+    await runConnect(s.ui, fakeApi({ view, endpoint: URL, wakeUnattached: false }).api, ctx)
+  }
+  assert.ok(seen.length >= 6)
+  for (const o of seen) for (const opt of o.options) assert.ok((opt.description ?? "").length <= MAX_DESCRIPTION, `${o.title.split("\n")[0]} / ${opt.title}: ${opt.description}`)
+})
+
+test("the scope question explains both choices in its title", async () => {
+  const s = script([undefined])
+  let scope: Parameters<Ui["select"]>[0] | undefined
+  const orig = s.ui.select
+  s.ui.select = async (o) => ((scope = o), orig(o))
+  await runConnect(s.ui, fakeApi({ view: "free" }).api, ctx)
+  assert.ok(scope)
+  assert.match(scope.title, /This folder:.*every session in this folder, one session at a time/is)
+  assert.match(scope.title, /This session only:.*own agent and token/is)
+  assert.deepEqual(scope.options.map((x) => x.value), ["directory", "session"])
+})
+
+test("the take-over menu explains both choices in its title", async () => {
+  const s = script(["close"])
+  let menu: Parameters<Ui["select"]>[0] | undefined
+  const orig = s.ui.select
+  s.ui.select = async (o) => ((menu = o), orig(o))
+  await runConnect(s.ui, fakeApi({ view: "other", endpoint: URL }).api, ctx)
+  assert.ok(menu)
+  assert.match(menu.title, /Take over:.*other session loses the CoNexus tools and its deliveries/is)
+  assert.match(menu.title, /Connect separately:.*own agent and token/is)
+  assert.deepEqual(menu.options.map((x) => x.value), ["takeover", "separate", "close"])
+})
+
+test("the connected menu's wake row is readable on its own: the question explains itself", async () => {
+  const s = script(["wake", undefined])
+  const { api, calls } = fakeApi({ view: "owner", endpoint: URL, wakeUnattached: true })
+  let menu: Parameters<Ui["select"]>[0] | undefined
+  const orig = s.ui.select
+  s.ui.select = async (o) => ((menu ??= o), orig(o))
+  await runConnect(s.ui, api, ctx)
+  assert.equal(menu!.options.find((x) => x.value === "wake")!.title, "Wake when unattached: on")
+  assert.equal(calls.length, 0, "cancelling the wake question changes nothing")
+})
+
 test("FREE: cancelling any step (undefined) stops without connecting", async () => {
   for (const answers of [[undefined], ["directory", undefined], ["directory", URL, undefined], ["directory", URL, "tok", undefined]]) {
     const s = script(answers as any)
