@@ -50,7 +50,7 @@
     "@vitest/expect": "^4.1.9",
     "eslint": "^9",
     "eslint-config-next": "15.3.4",
-    "jsdom": "^25.0.1",
+    "jsdom": "^31.3.0",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^4.1.9"
