@@ -112,6 +112,9 @@ export interface AllDataStatus {
   loading: boolean
   isRefreshing: boolean
   error: string | null
+  // When the cached envelope was last fetched successfully (ms epoch).
+  // Lets a page tell whether what it shows predates one of its own writes.
+  dataUpdatedAt: number
   // Awaitable so mutation handlers can `await refresh()` and know the
   // row/list reflects the change before they resolve (the old
   // `await refreshData()` contract).
@@ -124,6 +127,7 @@ export function useAllDataStatus(): AllDataStatus {
     loading: q.isLoading,
     isRefreshing: q.isFetching && !q.isLoading,
     error: q.error ? (q.error as Error).message : null,
+    dataUpdatedAt: q.dataUpdatedAt,
     refresh: async () => {
       await q.refetch()
     },

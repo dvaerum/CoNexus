@@ -193,8 +193,8 @@ describe("<AgentDetailDialog>", () => {
         onRotateToken={onRotateToken}
       />,
     )
-    // Same close-then-open hand-off as Edit/Terminate: the dialog itself
-    // mints nothing — the parent owns the confirm + reveal-once dialogs.
+    // The dialog itself mints nothing — the parent owns the confirm +
+    // reveal-once dialogs and stacks them on top of this one.
     await setupUser().click(screen.getByRole("button", { name: "Rotate token" }))
     expect(onRotateToken).toHaveBeenCalledTimes(1)
     expect(screen.queryByText(/Rotating/)).toBeNull()
@@ -211,6 +211,32 @@ describe("<AgentDetailDialog>", () => {
       />,
     )
     expect(screen.getAllByRole("button", { name: /Rotate/ })).toHaveLength(1)
+  })
+
+  it("shows a rotated notice only when the token was rotated", () => {
+    const props = { open: true, onOpenChange: () => {}, onTaskClick: () => {} }
+    const { rerender } = render(<AgentDetailDialog agent={agent} {...props} />)
+    expect(screen.queryByText(/token was rotated/i)).toBeNull()
+
+    rerender(<AgentDetailDialog agent={agent} tokenRotated {...props} />)
+    expect(screen.getByText(/token was rotated/i)).toBeTruthy()
+    expect(screen.getByText(/shown only once/i)).toBeTruthy()
+    expect(screen.getByText(/update every client/i)).toBeTruthy()
+  })
+
+  it("shows no token and placeholder snippets when rotated and the row carries none", () => {
+    render(
+      <AgentDetailDialog
+        agent={{ ...agent, auth_token: undefined } as Agent}
+        tokenRotated
+        open
+        onOpenChange={() => {}}
+        onTaskClick={() => {}}
+      />,
+    )
+    expect(screen.getByText(/token was rotated/i)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Reveal" })).toBeNull()
+    expect(screen.getAllByText(/Bearer <AGENT_TOKEN>/).length).toBeGreaterThan(0)
   })
 
   it("hides Rotate token for a terminated agent (the backend refuses it)", () => {

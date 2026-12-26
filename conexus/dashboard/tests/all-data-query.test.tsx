@@ -25,6 +25,7 @@ import {
   selectAgentTasks,
   useAgents,
   useAllDataQuery,
+  useAllDataStatus,
   type AllData,
 } from "@/lib/queries/all-data"
 import { dispatchNotification } from "@/lib/mcp-notifications"
@@ -87,6 +88,22 @@ describe("all-data query cache", () => {
     // A second consumer of the same key reuses the cache — no new fetch.
     renderHook(() => useAllDataQuery(), { wrapper })
     await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+  })
+
+  it("exposes when the cached envelope was last fetched, advancing on every refetch", async () => {
+    vi.spyOn(apiClient, "getAllData").mockResolvedValue(
+      envelope as Awaited<ReturnType<typeof apiClient.getAllData>>,
+    )
+
+    const { result } = renderHook(() => useAllDataStatus(), { wrapper })
+
+    await waitFor(() => expect(result.current.dataUpdatedAt).toBeGreaterThan(0))
+    const first = result.current.dataUpdatedAt
+    await new Promise((r) => setTimeout(r, 5))
+    await result.current.refresh()
+    // An identical payload still counts as a newer snapshot: the page
+    // uses this to tell "refetched since my write" from "still old".
+    await waitFor(() => expect(result.current.dataUpdatedAt).toBeGreaterThan(first))
   })
 })
 

@@ -54,7 +54,7 @@ export function AgentsDashboard() {
   // coalesces with the backend `resources/updated` echo into ONE
   // `/all-data` refetch (was two).
   const data = useAllData()
-  const { loading, error, refresh: refreshData } = useAllDataStatus()
+  const { loading, error, dataUpdatedAt, refresh: refreshData } = useAllDataStatus()
   const activeAgents = useActiveAgents()
   // Filter state — owned by useFilters<AgentFilters> (PR 4 of the
   // 2026-06-09 architecture review). Replaces the two sibling
@@ -263,9 +263,13 @@ export function AgentsDashboard() {
   // Rotate token — confirmed in <RotateTokenDialog>, which owns the
   // reveal-once of the returned token. Errors propagate so that dialog
   // can show them inline; the token goes straight back to it and is
-  // never kept here.
+  // never kept here. Only the fact (agent id + when) of the rotation is
+  // recorded, so the detail dialog can drop the revoked token it may
+  // still hold until the refetch below lands.
+  const [rotatedAt, setRotatedAt] = useState<Record<string, number>>({})
   const handleRotateToken = useCallback(async (agentId: string) => {
     const res = await apiClient.rotateAgentToken(agentId)
+    setRotatedAt((prev) => ({ ...prev, [agentId]: Date.now() }))
     scheduleDashboardRefresh()
     toastSuccess(`Agent "${agentId}" token rotated — the old token is now invalid.`)
     return res.agent_token
@@ -436,6 +440,19 @@ export function AgentsDashboard() {
     </>
   )
 
+  // The detail dialog's row, minus a token the rotation has since
+  // revoked: until an `/all-data` fetch newer than the rotation lands,
+  // the cached row still carries the old `auth_token`.
+  const detailRotatedAt = detailDialog.data
+    ? rotatedAt[detailDialog.data.agent_id]
+    : undefined
+  const detailTokenRevoked =
+    detailRotatedAt !== undefined && (dataUpdatedAt ?? 0) <= detailRotatedAt
+  const detailAgent =
+    detailDialog.data && detailTokenRevoked
+      ? { ...detailDialog.data, auth_token: undefined }
+      : detailDialog.data
+
   return (
     <DataTablePage<Agent>
         guard={
@@ -500,7 +517,8 @@ export function AgentsDashboard() {
       >
         {/* Agent Detail Modal — replaces the old sidebar drawer */}
         <AgentDetailDialog
-          agent={detailDialog.data}
+          agent={detailAgent}
+          tokenRotated={detailRotatedAt !== undefined}
           open={detailDialog.isOpen}
           onOpenChange={(open) => {
             if (!open) {
@@ -534,10 +552,12 @@ export function AgentsDashboard() {
             detailDialog.close()
             handleSendDirective(agent.agent_id)
           }}
+          // Unlike the others this keeps the detail dialog open: the
+          // rotate dialogs stack on top of it, so Cancel / Esc / Done
+          // land back on the agent instead of the list.
           onRotateToken={() => {
             const agent = detailDialog.data
             if (!agent) return
-            detailDialog.close()
             rotateDialog.open(agent.agent_id)
           }}
         />
