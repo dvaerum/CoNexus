@@ -82,6 +82,7 @@ export const AgentDetailDialog = ({
   onPurge,
   onSendDirective,
   onRotateToken,
+  tokenRotated,
 }: {
   agent: Agent | null
   open: boolean
@@ -97,10 +98,13 @@ export const AgentDetailDialog = ({
   onTerminate?: () => void
   onPurge?: () => void
   onSendDirective?: () => void
-  // Same close-then-open hand-off as the others: the parent opens the
-  // rotate-token confirm + reveal-once dialog. Shown only for a live
-  // agent (the backend refuses terminated ones).
+  // The parent opens the rotate-token confirm + reveal-once dialog on top
+  // of this one (this dialog stays open, so cancelling lands back here).
+  // Shown only for a live agent (the backend refuses terminated ones).
   onRotateToken?: () => void
+  // The token was rotated from this page. The new token only ever
+  // appeared in the reveal dialog, so say that here, next to the token.
+  tokenRotated?: boolean
 }) => {
   const [revealToken, setRevealToken] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -423,6 +427,13 @@ export const AgentDetailDialog = ({
                 <span className="text-muted-foreground italic">none</span>
               )}
             </div>
+            {tokenRotated && (
+              <p className="text-xs text-amber-700 dark:text-amber-500">
+                The token was rotated. The previous token no longer works and
+                the new one was shown only once. Update every client that used
+                the old one.
+              </p>
+            )}
           </div>
 
           {/* Group 5: MCP-onboarding tabs ------------------------------
