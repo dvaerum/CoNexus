@@ -42,10 +42,26 @@ export interface SettingsSchemaEntry {
     | 'int_days'
     | 'int_ms'
     | 'int_duration'
+    | 'int_count'
     | 'url'
     | 'secret'
     | 'secret_path'
     | 'template'
+  // Present for `int_duration` / `int_count` (null otherwise). Absent on
+  // a backend older than the field, so readers must tolerate undefined.
+  constraints?: IntConstraints | null
+}
+
+// Unit, inclusive range and the meaning of 0 for an integer setting.
+// `unit` is what the number is STORED in; the dashboard may display it
+// in a friendlier unit but must save the stored one. Zero is allowed iff
+// `min <= 0`; `zero_means` is the operator-facing meaning of 0 (null =
+// no special behaviour, show no hint).
+export interface IntConstraints {
+  unit: 'seconds' | 'count'
+  min: number
+  max: number | null
+  zero_means: string | null
 }
 
 // GET /api/settings-schema envelope. `caller` reports the requesting

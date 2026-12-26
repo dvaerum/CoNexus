@@ -110,6 +110,14 @@ secret classification (`_SECRET_SETTING_KEYS`, now bound to the schema's
   non-sysadmin callers, header/toast parity. **Shipped** —
   `conexus/dashboard/components/dashboard/settings-dashboard.tsx` +
   `lib/api/settings.ts` consume the endpoint.
+* **Integer constraints (2026-12):** the `int_duration` / `int_count`
+  widgets are driven by a per-entry `constraints` object on the wire
+  (`{unit, min, max, zero_means}`) rather than dashboard assumptions: a
+  duration is stored in seconds and shown in seconds/minutes/hours/days
+  with an exact round-trip, and `zero_means` is the schema's wording for
+  0 (`null` = no hint). The max-schedules count carries `int_count`, not
+  a duration widget. Each `zero_means` is derived from the code that
+  reads the setting; `settings_schema.rs`'s audit test pins them.
 
 ## Verification
 

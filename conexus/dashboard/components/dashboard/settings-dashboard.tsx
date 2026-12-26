@@ -15,6 +15,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import {
   apiClient,
+  type IntConstraints,
   type ProjectSetting,
   type SettingsSchemaEntry,
 } from "@/lib/api"
@@ -111,15 +112,16 @@ function validateRetention(draft: string): string | null {
   return null
 }
 
-// ── duration widget (int_duration) ──────────────────────────────────
+// ── duration + count widgets (int_duration / int_count) ────────────
 //
-// A duration setting is STORED as a plain integer number of SECONDS
-// (e.g. config_event_idle_stop_seconds), but is edited as an amount +
-// a minutes/hours/days unit. 0 = the setting's "infinite" sentinel
-// ("never stop"). These pure helpers convert between the wire seconds
-// and the {amount, unit} the control renders, and are exported for the
-// vitest unit tests.
+// The backend schema's `constraints` (unit, inclusive min/max, what 0
+// means) drive these widgets; nothing about a particular setting is
+// assumed here. A duration is STORED as a plain integer number of
+// SECONDS but edited as an amount + seconds/minutes/hours/days unit;
+// the control always saves the exact computed seconds. These pure
+// helpers are exported for the vitest unit tests.
 export const DURATION_UNITS = [
+  { key: "seconds", label: "seconds", seconds: 1 },
   { key: "minutes", label: "minutes", seconds: 60 },
   { key: "hours", label: "hours", seconds: 3600 },
   { key: "days", label: "days", seconds: 86400 },
@@ -127,29 +129,102 @@ export const DURATION_UNITS = [
 export type DurationUnit = (typeof DURATION_UNITS)[number]["key"]
 
 // Pick the largest unit that divides the total evenly, so 604800s shows
-// as "7 days" (not "168 hours"). Falls back to minutes (rounded) for a
-// value that isn't a clean multiple of any unit. 0/negative → 0 days.
-export function secondsToParts(total: number): {
+// as "7 days" (not "168 hours") and 90s as "90 seconds". Seconds always
+// divide a whole number, so the display is exact and never rounded. 0
+// has no natural unit: it is shown in `zeroUnit`.
+export function secondsToParts(
+  total: number,
+  zeroUnit: DurationUnit = "days",
+): {
   amount: number
   unit: DurationUnit
 } {
-  if (!Number.isFinite(total) || total <= 0) return { amount: 0, unit: "days" }
+  if (!Number.isFinite(total) || total <= 0) return { amount: 0, unit: zeroUnit }
+  const whole = Math.floor(total)
   for (const u of [...DURATION_UNITS].reverse()) {
-    if (total % u.seconds === 0) return { amount: total / u.seconds, unit: u.key }
+    if (whole % u.seconds === 0) return { amount: whole / u.seconds, unit: u.key }
   }
-  return { amount: Math.max(1, Math.round(total / 60)), unit: "minutes" }
+  return { amount: whole, unit: "seconds" }
 }
 
 export function partsToSeconds(amount: number, unit: DurationUnit): number {
-  const u = DURATION_UNITS.find((x) => x.key === unit) ?? DURATION_UNITS[2]
+  const u = DURATION_UNITS.find((x) => x.key === unit) ?? DURATION_UNITS[3]
   if (!Number.isFinite(amount) || amount < 0) return 0
   return Math.floor(amount) * u.seconds
 }
 
-export function formatDuration(total: number): string {
-  if (!Number.isFinite(total) || total <= 0) return "never stop"
+// `zeroMeans` is the schema's wording for 0 (null/undefined = none).
+export function formatDuration(total: number, zeroMeans?: string | null): string {
+  if (!Number.isFinite(total) || total <= 0) {
+    return zeroMeans ? `0 (${zeroMeans})` : "0 seconds"
+  }
   const { amount, unit } = secondsToParts(total)
-  return `${amount} ${unit}`
+  return `${amount} ${amount === 1 ? unit.slice(0, -1) : unit}`
+}
+
+// What the widgets assume when the backend predates `constraints`:
+// non-negative, unbounded, and 0 carries no special meaning.
+export function constraintsFor(entry: SettingsSchemaEntry): IntConstraints {
+  return (
+    entry.constraints ?? {
+      unit: entry.widget === "int_count" ? "count" : "seconds",
+      min: 0,
+      max: null,
+      zero_means: null,
+    }
+  )
+}
+
+// The inclusive-range part of validation, shared by both widgets. `fmt`
+// renders a bound in the widget's own words ("3650 days" / "10").
+function checkRange(
+  n: number,
+  c: IntConstraints,
+  fmt: (n: number) => string,
+): string | null {
+  if (n < c.min) return `Must be at least ${fmt(c.min)}.`
+  if (c.max !== null && n > c.max) return `Must be at most ${fmt(c.max)}.`
+  return null
+}
+
+const BLANK_ERROR = "Enter a number."
+const WHOLE_ERROR = "Must be a whole number (no decimals or signs)."
+
+// Validate a duration the operator typed as `amount` + `unit`. Returns
+// the exact seconds to store, or the message explaining why not.
+export function validateDurationAmount(
+  amount: string,
+  unit: DurationUnit,
+  c: IntConstraints,
+): { seconds: number | null; error: string | null } {
+  const text = amount.trim()
+  if (text === "") return { seconds: null, error: BLANK_ERROR }
+  if (!/^\d+$/.test(text)) return { seconds: null, error: WHOLE_ERROR }
+  const seconds = partsToSeconds(Number(text), unit)
+  if (!Number.isSafeInteger(seconds)) {
+    return { seconds: null, error: "That number is too large." }
+  }
+  return { seconds, error: checkRange(seconds, c, formatDuration) }
+}
+
+// Validate a plain count (or an already-computed seconds draft).
+export function validateCount(
+  text: string,
+  c: IntConstraints,
+): string | null {
+  const t = text.trim()
+  if (t === "") return BLANK_ERROR
+  if (!/^\d+$/.test(t)) return WHOLE_ERROR
+  const n = Number(t)
+  if (!Number.isSafeInteger(n)) return "That number is too large."
+  return checkRange(n, c, (b) =>
+    c.unit === "seconds" ? formatDuration(b) : String(b),
+  )
+}
+
+// "0 = <meaning>" for a zero value, when the schema gives it a meaning.
+function zeroHint(n: number, c: IntConstraints): string | null {
+  return n === 0 && c.zero_means ? `0 = ${c.zero_means}` : null
 }
 
 // ── type→widget registry ────────────────────────────────────────────
@@ -159,6 +234,8 @@ export function formatDuration(total: number): string {
 //   switch   → <Switch>, optimistic instant toggle (no Save button)
 //   int_days → number input + Save, with retention validation (≥ 0)
 //   int_ms   → number input + Save, plain non-negative int
+//   int_duration → amount + seconds/minutes/hours/days unit + Save
+//   int_count    → number input + Save, range from the schema
 //   text     → text input + Save (url / template strings)
 //   secret   → write-only password input + Save (never prefilled)
 export type WidgetKind =
@@ -166,6 +243,7 @@ export type WidgetKind =
   | "int_days"
   | "int_ms"
   | "int_duration"
+  | "int_count"
   | "text"
   | "secret"
 
@@ -179,6 +257,8 @@ export function widgetKindFor(entry: SettingsSchemaEntry): WidgetKind {
       return "int_ms"
     case "int_duration":
       return "int_duration"
+    case "int_count":
+      return "int_count"
     case "url":
     case "template":
       return "text"
@@ -267,7 +347,15 @@ function formatDefault(entry: SettingsSchemaEntry): string {
       : `${Number(entry.default)} days`
   }
   if (kind === "int_ms") return `${Number(entry.default)} ms`
-  if (kind === "int_duration") return formatDuration(Number(entry.default))
+  if (kind === "int_duration") {
+    return formatDuration(Number(entry.default), constraintsFor(entry).zero_means)
+  }
+  if (kind === "int_count") {
+    const zero = constraintsFor(entry).zero_means
+    return Number(entry.default) === 0 && zero
+      ? `0 (${zero})`
+      : String(Number(entry.default))
+  }
   const d = entry.default
   return d === null || d === undefined || d === "" ? "(none)" : String(d)
 }
@@ -548,9 +636,22 @@ function SettingRow({
       setTouched((t) => ({ ...t, [entry.key]: true }))
       return
     }
+    // Defence in depth: the controls disable Save on an invalid value,
+    // but never let a blank / out-of-range draft reach the API (a blank
+    // used to coerce to 0).
+    if (
+      (kind === "int_duration" || kind === "int_count") &&
+      validateCount(draft, constraintsFor(entry)) !== null
+    ) {
+      setTouched((t) => ({ ...t, [entry.key]: true }))
+      return
+    }
     const existed = row !== undefined
     const value: unknown =
-      kind === "int_days" || kind === "int_ms" || kind === "int_duration"
+      kind === "int_days" ||
+      kind === "int_ms" ||
+      kind === "int_duration" ||
+      kind === "int_count"
         ? coerceNonNegInt(draft)
         : draft
     setPending(true)
@@ -722,9 +823,29 @@ export function SettingControl({
 
   if (kind === "int_duration") {
     const savedInt = row ? coerceNonNegInt(row.value) : Number(entry.default) || 0
+    const defaultUnit = secondsToParts(Number(entry.default) || 0).unit
     return (
       <DurationControl
         savedSeconds={savedInt}
+        zeroUnit={defaultUnit}
+        constraints={constraintsFor(entry)}
+        draft={draft}
+        disabled={locked}
+        pending={pending}
+        exists={exists}
+        ariaLabel={entry.title}
+        onDraft={onDraft}
+        onSave={onSave}
+      />
+    )
+  }
+
+  if (kind === "int_count") {
+    const savedInt = row ? coerceNonNegInt(row.value) : Number(entry.default) || 0
+    return (
+      <CountControl
+        saved={savedInt}
+        constraints={constraintsFor(entry)}
         draft={draft}
         disabled={locked}
         pending={pending}
@@ -772,13 +893,16 @@ export function SettingControl({
   )
 }
 
-// The int_duration control: an amount input + a minutes/hours/days unit
-// select + Save. The setting is stored as SECONDS; this widget converts
-// to/from a human unit and pushes the computed seconds up to the parent
-// draft so the shared save path (coerceNonNegInt → createSetting/
-// updateSetting) is unchanged. 0 = the "never stop" / infinite sentinel.
+// The int_duration control: an amount input + a seconds/minutes/hours/
+// days unit select + Save. The setting is stored as SECONDS; this
+// widget converts to/from a human unit and pushes the computed seconds
+// up to the parent draft so the shared save path (createSetting/
+// updateSetting) writes exactly that number. An invalid amount pushes
+// an empty draft, which the row refuses to save.
 function DurationControl({
   savedSeconds,
+  zeroUnit,
+  constraints,
   draft,
   disabled,
   pending,
@@ -788,6 +912,8 @@ function DurationControl({
   onSave,
 }: {
   savedSeconds: number
+  zeroUnit: DurationUnit
+  constraints: IntConstraints
   draft?: string
   disabled: boolean
   pending: boolean
@@ -798,20 +924,28 @@ function DurationControl({
 }) {
   const initial = secondsToParts(
     draft !== undefined ? coerceNonNegInt(draft) : savedSeconds,
+    zeroUnit,
   )
   const [amount, setAmount] = useState<string>(String(initial.amount))
   const [unit, setUnit] = useState<DurationUnit>(initial.unit)
 
-  // Push the computed seconds up to the parent draft whenever amount/unit
-  // change, so onSave reads the seconds from drafts[key].
   const pushDraft = (nextAmount: string, nextUnit: DurationUnit) => {
-    const n = Number(nextAmount)
-    onDraft(String(partsToSeconds(Number.isFinite(n) ? n : 0, nextUnit)))
+    const { seconds, error } = validateDurationAmount(
+      nextAmount,
+      nextUnit,
+      constraints,
+    )
+    onDraft(error === null && seconds !== null ? String(seconds) : "")
   }
 
-  const currentSeconds = partsToSeconds(Number(amount) || 0, unit)
-  const unchanged = exists && currentSeconds === savedSeconds
-  const isInfinite = currentSeconds === 0
+  const { seconds, error } = validateDurationAmount(amount, unit, constraints)
+  const edited = draft !== undefined
+  const unchanged = exists && seconds === savedSeconds
+  const hint =
+    error === null && seconds !== null
+      ? zeroHint(seconds, constraints) ??
+        (unit === "seconds" ? null : `= ${seconds} seconds`)
+      : null
 
   return (
     <div className="flex flex-col gap-1 items-end">
@@ -823,6 +957,7 @@ function DurationControl({
           inputMode="numeric"
           value={amount}
           disabled={disabled || pending}
+          aria-invalid={edited && error !== null}
           onChange={(e) => {
             setAmount(e.target.value)
             pushDraft(e.target.value, unit)
@@ -851,16 +986,83 @@ function DurationControl({
           variant="outline"
           size="sm"
           onClick={onSave}
-          disabled={disabled || pending || draft === undefined || unchanged}
+          disabled={disabled || pending || !edited || error !== null || unchanged}
         >
           Save
         </Button>
       </div>
-      <div className="text-xs text-muted-foreground">
-        {isInfinite
-          ? "0 = never stop (hold indefinitely)"
-          : `= ${currentSeconds} seconds`}
+      {edited && error !== null ? (
+        <div className="text-xs text-destructive" role="alert">
+          {error}
+        </div>
+      ) : (
+        hint && <div className="text-xs text-muted-foreground">{hint}</div>
+      )}
+    </div>
+  )
+}
+
+// The int_count control: a plain whole-number input + Save, with the
+// range and the meaning of 0 taken from the schema.
+function CountControl({
+  saved,
+  constraints,
+  draft,
+  disabled,
+  pending,
+  exists,
+  ariaLabel,
+  onDraft,
+  onSave,
+}: {
+  saved: number
+  constraints: IntConstraints
+  draft?: string
+  disabled: boolean
+  pending: boolean
+  exists: boolean
+  ariaLabel: string
+  onDraft: (v: string) => void
+  onSave: () => void
+}) {
+  const value = draft !== undefined ? draft : String(saved)
+  const error = validateCount(value, constraints)
+  const edited = draft !== undefined
+  const unchanged = exists && error === null && Number(value) === saved
+  const hint = error === null ? zeroHint(Number(value), constraints) : null
+
+  return (
+    <div className="flex flex-col gap-1 items-end">
+      <div className="flex items-center gap-2">
+        <Input
+          type="number"
+          min={constraints.min}
+          max={constraints.max ?? undefined}
+          step={1}
+          inputMode="numeric"
+          value={value}
+          disabled={disabled || pending}
+          aria-invalid={edited && error !== null}
+          onChange={(e) => onDraft(e.target.value)}
+          className="w-24"
+          aria-label={ariaLabel}
+        />
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onSave}
+          disabled={disabled || pending || !edited || error !== null || unchanged}
+        >
+          Save
+        </Button>
       </div>
+      {edited && error !== null ? (
+        <div className="text-xs text-destructive" role="alert">
+          {error}
+        </div>
+      ) : (
+        hint && <div className="text-xs text-muted-foreground">{hint}</div>
+      )}
     </div>
   )
 }
