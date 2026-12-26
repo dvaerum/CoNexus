@@ -75,10 +75,10 @@ pub struct SessionGateConfig {
 /// mount-agnostic rather than re-deriving it.
 pub struct GateRequest<'a> {
     pub path: &'a str,
-    /// `request.path_qs` -- the raw, UNcanonicalized "path?query" the
-    /// client sent, preserved verbatim into the login redirect's
-    /// `?next=` deep link.
-    pub raw_path_qs: &'a str,
+    /// The browser-facing "path?query" (external prefix included, see
+    /// `mount::external_request_target`), preserved verbatim into the
+    /// login redirect's `?next=` deep link.
+    pub external_path_qs: &'a str,
     /// Uppercase HTTP method (`"GET"`, `"POST"`, ...).
     pub method: &'a str,
     pub accept_header: Option<&'a str>,
@@ -178,11 +178,11 @@ pub(crate) const QUOTE_SAFE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 
 /// Port of `_login_redirect_response`: a 303 to `login_url` with the
-/// original path+query preserved (percent-encoded) as `?next=`, so
+/// browser-facing path+query preserved (percent-encoded) as `?next=`, so
 /// `login.rs`'s `safe_next` can bounce the operator back after a
 /// successful login.
-fn login_redirect_response(login_url: &str, raw_path_qs: &str) -> HandlerResponse {
-    let encoded = percent_encoding::utf8_percent_encode(raw_path_qs, QUOTE_SAFE).to_string();
+fn login_redirect_response(login_url: &str, external_path_qs: &str) -> HandlerResponse {
+    let encoded = percent_encoding::utf8_percent_encode(external_path_qs, QUOTE_SAFE).to_string();
     HandlerResponse {
         status: 303,
         headers: vec![(
@@ -370,7 +370,7 @@ pub fn evaluate_session_gate(
                 Some(user) => user,
                 None => {
                     let response = if wants_html(req.accept_header) {
-                        login_redirect_response(req.login_url, req.raw_path_qs)
+                        login_redirect_response(req.login_url, req.external_path_qs)
                     } else {
                         unauthorized_response("session cookie missing or invalid", req.login_url)
                     };
@@ -536,7 +536,7 @@ mod tests {
     fn base_req<'a>(path: &'a str, cookie: Option<&'a str>) -> GateRequest<'a> {
         GateRequest {
             path,
-            raw_path_qs: path,
+            external_path_qs: path,
             method: "GET",
             accept_header: None,
             cookie_header: cookie,
@@ -660,7 +660,7 @@ mod tests {
         let cfg = SessionGateConfig::default();
         let mut req = base_req("/conexus/app/proj-a/", None);
         req.accept_header = Some("text/html,application/xhtml+xml");
-        req.raw_path_qs = "/conexus/app/proj-a/?page=memories";
+        req.external_path_qs = "/conexus/app/proj-a/?page=memories";
         let outcome = call_gate(&mut c, &registry, &cfg, now_dt(), &req).unwrap();
         let SessionGateOutcome::Reject(resp) = outcome else {
             panic!("expected Reject, got {outcome:?}");

@@ -417,21 +417,23 @@ pub async fn logout_post_handler(
         "http",
     );
     let cookie = login::clear_session_cookie(&mount_ctx.external_path(""), secure);
-    // Python hardcodes this redirect target literally (`"/conexus/login"`),
-    // never mount-aware -- the SAME preserved, deliberate quirk
-    // documented for step 9's `redirect_to_app_index`/
-    // `redirect_to_app_page` closures (a root-mounted alias still
-    // bounces to the `/conexus/`-prefixed URL). Ported identically,
-    // not "fixed" into a smarter same-mount redirect.
-    see_other_with_cookie("/conexus/login", &cookie)
+    // Mount-aware like the cookie `Path` above: a hardcoded
+    // `/conexus/login` is a 404 (or the wrong app) behind a proxy
+    // mounted at the host root or at another prefix.
+    see_other_with_cookie(&mount_ctx.external_path("/login"), &cookie)
 }
 
 /// `GET /conexus/logout` -- port of `logout_get_handler`. Logout
 /// itself stays POST-only (CSRF: a cross-site image/link tag must not
-/// force a session drop); a GET just bounces to `/login`, matching
-/// Python's own hardcoded, non-mount-aware target exactly.
-pub async fn logout_get_handler() -> Response {
-    see_other("/conexus/login")
+/// force a session drop); a GET just bounces to the mount-aware `/login`.
+pub async fn logout_get_handler(
+    State(state): State<Arc<RouterState>>,
+    OriginalUri(uri): OriginalUri,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let mount_ctx = RequestMount::resolve(&state, addr, uri.path(), &headers);
+    see_other(&mount_ctx.external_path("/login"))
 }
 
 // ── GET/POST /conexus/setup ────────────────────────────────────────
@@ -1198,5 +1200,75 @@ mod http_tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // -- logout redirect honours the external mount ---------------------
+
+    async fn logout_response(
+        method: &str,
+        uri: &str,
+        forwarded_prefix: Option<&str>,
+    ) -> (StatusCode, HeaderMap) {
+        let (_dir, state, _router) = test_app().await;
+        let router = Router::new()
+            .route(
+                "/conexus/logout",
+                get(logout_get_handler).post(logout_post_handler),
+            )
+            .route("/logout", get(logout_get_handler).post(logout_post_handler))
+            .with_state(state);
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(prefix) = forwarded_prefix {
+            builder = builder.header("x-forwarded-prefix", prefix);
+        }
+        let mut req = builder.body(Body::empty()).unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer_addr()));
+        let resp = router.oneshot(req).await.unwrap();
+        (resp.status(), resp.headers().clone())
+    }
+
+    fn location(headers: &HeaderMap) -> &str {
+        headers
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn logout_redirects_under_the_forwarded_prefix_for_a_stripped_proxy_mount() {
+        for method in ["POST", "GET"] {
+            let (status, headers) = logout_response(method, "/logout", Some("/tools/cx")).await;
+            assert_eq!(status, StatusCode::SEE_OTHER, "{method}");
+            assert_eq!(location(&headers), "/tools/cx/login", "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn logout_redirects_to_the_root_login_for_a_root_mounted_request() {
+        for method in ["POST", "GET"] {
+            let (status, headers) = logout_response(method, "/logout", None).await;
+            assert_eq!(status, StatusCode::SEE_OTHER, "{method}");
+            assert_eq!(location(&headers), "/login", "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn logout_keeps_redirecting_to_conexus_login_for_a_request_under_the_mount() {
+        for method in ["POST", "GET"] {
+            let (status, headers) = logout_response(method, "/conexus/logout", None).await;
+            assert_eq!(status, StatusCode::SEE_OTHER, "{method}");
+            assert_eq!(location(&headers), "/conexus/login", "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn logout_post_clears_the_cookie_on_the_same_external_path_it_redirects_under() {
+        let (_status, headers) = logout_response("POST", "/logout", Some("/tools/cx")).await;
+        let cookie = headers
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(cookie.contains("Path=/tools/cx/"), "{cookie}");
     }
 }
