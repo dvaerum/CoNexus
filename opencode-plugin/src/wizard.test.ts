@@ -52,15 +52,19 @@ test("FREE: choosing wake on sends wakeUnattached true", async () => {
   assert.equal(calls[0]!.arg.wakeUnattached, true)
 })
 
-test("the wakeUnattached question explains what it does", async () => {
+// A select row is clipped to the dialog width (20-30 characters of description on a normal terminal), while
+// the dialog title wraps, so the explanation lives in the title and the option rows carry no description.
+test("the wakeUnattached explanation is in the question's own title, not in clipped option rows", async () => {
   const s = script(["directory", URL, "tok", "off"])
   const { api } = fakeApi({ view: "free" })
-  const seen: string[] = []
+  let wake: Parameters<Ui["select"]>[0] | undefined
   const orig = s.ui.select
-  s.ui.select = async (o) => (seen.push(o.title + " " + o.options.map((x) => x.description ?? "").join(" ")), orig(o))
+  s.ui.select = async (o) => ((wake = o.title.startsWith("Wake") ? o : wake), orig(o))
   await runConnect(s.ui, api, ctx)
-  const text = seen.join("\n")
-  assert.match(text, /no UI|nobody|not looking|TUI/i)
+  assert.ok(wake)
+  assert.match(wake.title, /Yes:.*no UI/is)
+  assert.match(wake.title, /No \(recommended\):.*TUI/is)
+  assert.deepEqual(wake.options.map((x) => x.description), [undefined, undefined])
 })
 
 test("FREE: cancelling any step (undefined) stops without connecting", async () => {
