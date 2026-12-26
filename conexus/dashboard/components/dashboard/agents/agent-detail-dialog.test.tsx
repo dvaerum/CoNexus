@@ -162,7 +162,7 @@ describe("<AgentDetailDialog>", () => {
         onTerminate={() => {}}
         onPurge={() => {}}
         onSendDirective={() => {}}
-        onRotateToken={async () => "unused"}
+        onRotateToken={() => {}}
       />,
     )
     for (const name of [/Send directive/, /^Edit$/, /Terminate/, /Purge/, /Rotate/]) {
@@ -182,8 +182,8 @@ describe("<AgentDetailDialog>", () => {
     expect(screen.queryByRole("button", { name: /Rotate/ })).toBeNull()
   })
 
-  it("rotating a token reveals the fresh one and updates every MCP snippet", async () => {
-    const onRotateToken = vi.fn().mockResolvedValue("fedcba9876543210fedcba9876543210")
+  it("offers Rotate token in the footer for a live agent and hands off to the parent", async () => {
+    const onRotateToken = vi.fn()
     render(
       <AgentDetailDialog
         agent={agent}
@@ -193,23 +193,36 @@ describe("<AgentDetailDialog>", () => {
         onRotateToken={onRotateToken}
       />,
     )
-    // Starts masked, showing the OLD token's suffix.
-    expect(screen.getByText("...cdef")).toBeTruthy()
-
-    await setupUser().click(screen.getByRole("button", { name: /Rotate/ }))
-
+    // Same close-then-open hand-off as Edit/Terminate: the dialog itself
+    // mints nothing — the parent owns the confirm + reveal-once dialogs.
+    await setupUser().click(screen.getByRole("button", { name: "Rotate token" }))
     expect(onRotateToken).toHaveBeenCalledTimes(1)
-    // Auto-revealed with the NEW token — no extra Reveal click needed.
-    await waitFor(() =>
-      expect(
-        screen.getByText("fedcba9876543210fedcba9876543210"),
-      ).toBeTruthy(),
+    expect(screen.queryByText(/Rotating/)).toBeNull()
+  })
+
+  it("has a single Rotate control — the old one-click inline button is gone", () => {
+    render(
+      <AgentDetailDialog
+        agent={agent}
+        open
+        onOpenChange={() => {}}
+        onTaskClick={() => {}}
+        onRotateToken={() => {}}
+      />,
     )
-    expect(screen.queryByText(agent.auth_token!)).toBeNull()
-    // The Claude Code tab's snippets pick up the new token too, without
-    // needing the parent's all-data refetch to land first.
-    expect(
-      screen.getAllByText(/Bearer fedcba9876543210fedcba9876543210/).length,
-    ).toBeGreaterThan(0)
+    expect(screen.getAllByRole("button", { name: /Rotate/ })).toHaveLength(1)
+  })
+
+  it("hides Rotate token for a terminated agent (the backend refuses it)", () => {
+    render(
+      <AgentDetailDialog
+        agent={{ ...agent, status: "terminated" } as Agent}
+        open
+        onOpenChange={() => {}}
+        onTaskClick={() => {}}
+        onRotateToken={() => {}}
+      />,
+    )
+    expect(screen.queryByRole("button", { name: /Rotate/ })).toBeNull()
   })
 })

@@ -1,5 +1,10 @@
-import { describe, it, expect } from "vitest"
-import { agentPresence, type Agent, type AgentPresence } from "@/lib/api"
+import { describe, it, expect, vi, afterEach } from "vitest"
+import {
+  agentPresence,
+  createApiClient,
+  type Agent,
+  type AgentPresence,
+} from "@/lib/api"
 
 // Regression lock for docs/learnings/dashboard-known-gaps.md's
 // "Agents tab counters don't match the row statuses" entry (verified
@@ -89,5 +94,38 @@ describe("agentPresence (total function over Agent.status)", () => {
     const total = Object.values(buckets).reduce((a, b) => a + b, 0)
     expect(total).toBe(agents.length)
     expect(buckets).toEqual({ online: 1, pending: 2, offline: 1, terminated: 2 })
+  })
+})
+
+describe("rotateAgentToken", () => {
+  const realFetch = globalThis.fetch
+  afterEach(() => {
+    globalThis.fetch = realFetch
+  })
+
+  it("POSTs to the encoded agent's rotate-token route and returns the minted token", async () => {
+    const fetchStub = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            agent_id: "worker@host",
+            agent_token: "tok-new",
+            message: "rotated",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    )
+    globalThis.fetch = fetchStub as unknown as typeof fetch
+
+    const res = await createApiClient("http://backend.test").rotateAgentToken(
+      "worker@host",
+    )
+
+    expect(res.agent_token).toBe("tok-new")
+    const [url, init] = fetchStub.mock.calls[0]!
+    expect(String(url)).toMatch(/\/agents\/worker%40host\/rotate-token$/)
+    expect(init?.method).toBe("POST")
+    expect(init?.credentials).toBe("include")
   })
 })

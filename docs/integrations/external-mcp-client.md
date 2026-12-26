@@ -96,6 +96,16 @@ capabilities a `worker`- vs `manager`-role bearer carries).
    }
    ```
 
+### Rotating an agent's token
+
+Open the agent on the **Agents** page and choose **Rotate token** in
+the detail dialog's footer (live agents only; operator-tier). The old
+token stops working immediately and the new one is shown once, so copy
+it into every client that used the old one. An OpenCode session
+connected through the `opencode-conexus` plugin keeps the old token
+stored until you update it with `/conexus-connect` → "Change URL and
+token".
+
 ## Role permissions at a glance
 
 The role enforcement is the `Requirement::Cap`/`Requirement::Policy`
