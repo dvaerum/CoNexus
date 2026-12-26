@@ -28,16 +28,12 @@ export type Api = {
 
 const URL_PLACEHOLDER = "http://localhost:5454/conexus/mcp/<project>"
 
-// The explanation sits in an alert because a select row is clipped to the dialog width (20-30 characters of
-// description on a normal terminal) while an alert wraps its message.
+// The explanation is in the title because a select row is clipped to the dialog width (20-30 characters of
+// description on a normal terminal), while the title wraps and keeps its line breaks.
 async function askWake(ui: Ui): Promise<boolean | undefined> {
-  await ui.alert({
-    title: "Wake when unattached",
-    message:
-      "Yes: CoNexus may send messages and tasks to an idle session even when no UI is attached.\n\nNo (recommended): CoNexus waits until you open this session in a TUI; nothing is sent to an idle session with no UI.",
-  })
   const wake = await ui.select({
-    title: "Wake this session when nobody is looking at it?",
+    title:
+      "Wake this session when nobody is looking at it?\n\nYes: CoNexus may send messages and tasks to an idle session even when no UI is attached.\n\nNo (recommended): CoNexus waits until you open this session in a TUI; nothing is sent to an idle session with no UI.",
     options: [
       { title: "No (recommended)", value: "off" },
       { title: "Yes", value: "on" },

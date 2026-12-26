@@ -37,7 +37,7 @@ test("FREE: scope, URL, token and the wakeUnattached explanation, then connect (
   const s = script(["directory", URL, "tok", "off"])
   const { api, calls } = fakeApi({ view: "free" })
   await runConnect(s.ui, api, ctx)
-  assert.deepEqual(s.steps.map((x) => x.kind), ["select", "prompt", "prompt", "alert", "select"])
+  assert.deepEqual(s.steps.map((x) => x.kind), ["select", "prompt", "prompt", "select"])
   assert.deepEqual(s.steps[0]!.options, ["directory", "session"])
   assert.deepEqual(calls.map((c) => c.name), ["state", "connect"].filter((n) => n !== "state"))
   assert.deepEqual(calls[0]!.arg, { dir: "/work/foo", sessionID: "S1", scope: "directory", mcpUrl: URL, token: "tok", wakeUnattached: false })
@@ -52,18 +52,19 @@ test("FREE: choosing wake on sends wakeUnattached true", async () => {
   assert.equal(calls[0]!.arg.wakeUnattached, true)
 })
 
-// A select row is clipped to the dialog width (20-30 characters of description on a normal terminal), so the
-// explanation goes in an alert, which wraps, and the select rows carry no description.
-test("the wakeUnattached explanation is shown in a wrapping dialog before the question, not in clipped option rows", async () => {
+// A select row is clipped to the dialog width (20-30 characters of description on a normal terminal), while
+// the dialog title wraps, so the explanation lives in the title and the option rows carry no description.
+test("the wakeUnattached explanation is in the question's own title, not in clipped option rows", async () => {
   const s = script(["directory", URL, "tok", "off"])
   const { api } = fakeApi({ view: "free" })
-  const rows: Array<string | undefined> = []
+  let wake: Parameters<Ui["select"]>[0] | undefined
   const orig = s.ui.select
-  s.ui.select = async (o) => (o.title.startsWith("Wake") && rows.push(...o.options.map((x) => x.description)), orig(o))
+  s.ui.select = async (o) => ((wake = o.title.startsWith("Wake") ? o : wake), orig(o))
   await runConnect(s.ui, api, ctx)
-  assert.deepEqual(s.steps.map((x) => x.kind), ["select", "prompt", "prompt", "alert", "select"])
-  assert.match(s.steps[3]!.message!, /no UI/i)
-  assert.deepEqual(rows, [undefined, undefined])
+  assert.ok(wake)
+  assert.match(wake.title, /Yes:.*no UI/is)
+  assert.match(wake.title, /No \(recommended\):.*TUI/is)
+  assert.deepEqual(wake.options.map((x) => x.description), [undefined, undefined])
 })
 
 test("FREE: cancelling any step (undefined) stops without connecting", async () => {
@@ -80,7 +81,7 @@ test("FREE: a rejected connect shows the reason in an alert", async () => {
   const { api } = fakeApi({ view: "free" })
   api.connect = async () => ({ ok: false, error: "This token is already held by another connection." })
   await runConnect(s.ui, api, ctx)
-  const alert = s.steps.findLast((x) => x.kind === "alert")!
+  const alert = s.steps.find((x) => x.kind === "alert")!
   assert.match(alert.message!, /already held/)
 })
 
