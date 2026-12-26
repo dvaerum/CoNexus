@@ -5,6 +5,7 @@ import { createElement, insert, setProp } from "@opentui/solid"
 import { createSignal, onCleanup } from "solid-js"
 import { Plugin } from "@opencode/plugin/tui"
 import { Conexus } from "./rpc.ts"
+import { requestAt, sessionDirectory } from "./location.ts"
 import { runConnect, type Api, type Ui } from "./wizard.ts"
 
 const ROUTE_POLL_MS = 1_000
@@ -24,14 +25,16 @@ export default Plugin.define({
       alert: (o) => context.ui.dialog.alert(o),
       toast: (o) => context.ui.toast.show(o),
     }
+    // The session's folder, not this TUI's: the server part runs one instance per folder (location.ts).
+    const dirOf = (sessionID: string) => sessionDirectory(context.data.session.get(sessionID), dir)
     const api: Api = {
-      state: (i) => rpc.state(i),
-      connect: (i) => rpc.connect(i),
-      update: (i) => rpc.update(i),
-      disconnect: (i) => rpc.disconnect(i),
-      takeOver: (i) => rpc.takeOver(i),
-      claim: (i) => rpc.claim(i),
-      test: (i) => rpc.test(i),
+      state: (i) => rpc.state(i, requestAt(i.dir)),
+      connect: (i) => rpc.connect(i, requestAt(i.dir)),
+      update: (i) => rpc.update(i, requestAt(i.dir)),
+      disconnect: (i) => rpc.disconnect(i, requestAt(i.dir)),
+      takeOver: (i) => rpc.takeOver(i, requestAt(i.dir)),
+      claim: (i) => rpc.claim(i, requestAt(i.dir)),
+      test: (i) => rpc.test(i, requestAt(i.dir)),
     }
 
     const currentSession = (): string | undefined => {
@@ -45,15 +48,17 @@ export default Plugin.define({
         context.ui.toast.show({ message: "Open a session first, then connect to CoNexus.", variant: "warning" })
         return
       }
-      await runConnect(ui, api, { dir, sessionID })
+      await runConnect(ui, api, { dir: dirOf(sessionID), sessionID })
     }
 
     // The server's /conexus-connect command emits this event; the TUI that is showing the session takes it.
-    // Events arrive as an envelope: the payload is `event.data`.
-    const stopEvent = rpc.events.on("connectRequested", (e: { data: { sessionID: string } }) => {
+    // Events arrive as an envelope: the payload is `event.data`, the emitting instance's folder `event.location`;
+    // the acknowledgement goes back to that instance, the one that is waiting for it.
+    const stopEvent = rpc.events.on("connectRequested", (e: { data: { sessionID: string }; location?: { directory: string } }) => {
       const sessionID = e.data.sessionID
       if (sessionID !== currentSession()) return
-      void rpc.connectHandled({ sessionID }).catch(() => undefined)
+      const at = e.location?.directory ? requestAt(e.location.directory) : requestAt(dirOf(sessionID))
+      void rpc.connectHandled({ sessionID }, at).catch(() => undefined)
       void openConnect()
     })
 
@@ -69,7 +74,7 @@ export default Plugin.define({
     let attachedTo: string | undefined
     let lastBeat = 0
     const beat = (sessionID: string, attached: boolean) =>
-      rpc.heartbeat({ sessionID, attached }).catch(() => undefined) // best effort: the next tick retries
+      rpc.heartbeat({ sessionID, attached }, requestAt(dirOf(sessionID))).catch(() => undefined) // best effort: the next tick retries
     const timer = setInterval(() => {
       const now = currentSession()
       if (now !== attachedTo) {
@@ -92,7 +97,8 @@ export default Plugin.define({
         insert(el, text)
         const refresh = async () => {
           try {
-            const st = await rpc.state({ dir, sessionID: props.sessionID })
+            const d = dirOf(props.sessionID)
+            const st = await rpc.state({ dir: d, sessionID: props.sessionID }, requestAt(d))
             setText(sidebarText(st))
           } catch {
             setText("CoNexus\n? unavailable")
