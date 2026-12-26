@@ -12,7 +12,8 @@ Welcome to CoNexus! This guide will take you from installation to your first suc
 
 ### Required Software
 - **Rust** (stable toolchain) — the backend/router implementation
-- **Node.js 22+** with npm — the dashboard
+- **Node.js 22.22.2+** with npm — the dashboard (exact range:
+  `engines.node` in `conexus/dashboard/package.json`)
 - **Nix** with flakes enabled — the real production deployment path
   (systemd units, per-project process management); also the easiest
   way to build everything below without hand-managing flags
