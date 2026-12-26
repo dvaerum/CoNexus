@@ -3,6 +3,7 @@
 // connections when sessions go away. All OpenCode access goes through `Ports`,
 // so this is tested against a real fake CoNexus server with no OpenCode.
 import { deriveEndpoints } from "./endpoints.ts"
+import { createLogger, errorCode, redacting, type Logger, type Sink } from "./log.ts"
 import { acceptFrame, connectStream, postStatus, type StreamState } from "./delivery.ts"
 import {
   canUseTools,
@@ -28,7 +29,8 @@ export type Ports = {
   existing(ids: ReadonlySet<string>): Promise<ReadonlySet<string>>
   /** Put frame text into a session (steer if it is running). */
   deliver(sessionID: string, text: string): Promise<void>
-  log(level: "info" | "warn" | "error", message: string): void
+  /** Where log lines go. The manager redacts every token it holds before a line reaches it. */
+  log: Sink
 }
 
 export type Options = {
@@ -62,6 +64,9 @@ type Conn = {
   working: boolean
   attachedAt: number
   health: StreamState
+  /** Whether the last status POST reached CoNexus, so a run of failures is logged once and the recovery once. */
+  postOk: boolean
+  log: Logger
   timer: ReturnType<typeof setInterval>
   stream: Promise<void>
 }
@@ -76,10 +81,20 @@ export class Manager {
 
   private ports: Ports
   private opts: Options
+  private log: Logger
 
   constructor(ports: Ports, opts: Options) {
     this.ports = ports
     this.opts = opts
+    this.log = createLogger(redacting(ports.log, () => this.secrets()))
+  }
+
+  /** Every token the manager holds or held a moment ago: they must not appear in any log line. */
+  private secrets(): string[] {
+    const tokens = [...this.conns.values()].map((c) => c.token)
+    for (const d of Object.values(this.store.dirs)) tokens.push(d.config.token)
+    for (const r of Object.values(this.store.sessions)) tokens.push(r.config.token)
+    return tokens
   }
 
   async start(): Promise<void> {
@@ -90,7 +105,10 @@ export class Manager {
     ])
     const live = referenced.size > 0 ? await this.ports.existing(referenced) : new Set<string>()
     this.store = reconcile(loaded, live)
-    if (JSON.stringify(this.store) !== JSON.stringify(loaded)) await this.ports.save(this.store)
+    if (JSON.stringify(this.store) !== JSON.stringify(loaded)) {
+      this.log.info("dropped stored connections whose session no longer exists")
+      await this.ports.save(this.store)
+    }
     await this.sync()
   }
 
@@ -137,11 +155,13 @@ export class Manager {
       ((i.scope === "directory" && holder.kind === "directory" && holder.dir === i.dir) ||
         (i.scope === "session" && holder.kind === "session" && holder.sessionID === i.sessionID))
     if (holder && !isSelf) {
+      this.log.warn("refused a connection: the token is already held", { scope: i.scope, dir: i.dir, sessionID: i.sessionID })
       return fail(HELD_TOKEN)
     }
     const config: Config = { endpoint: ep.mcp, token, wakeUnattached: i.wakeUnattached }
     this.store =
       i.scope === "directory" ? connectDirectory(this.store, i.dir, i.sessionID, config) : connectSession(this.store, i.sessionID, config)
+    this.log.info("connected", { scope: i.scope, dir: i.dir, sessionID: i.sessionID, endpoint: ep.mcp, wakeUnattached: i.wakeUnattached })
     await this.persist()
     return { ok: true }
   }
@@ -165,12 +185,23 @@ export class Manager {
       holder !== undefined &&
       ((view === "owner" && holder.kind === "directory" && holder.dir === i.dir) ||
         (view === "session" && holder.kind === "session" && holder.sessionID === i.sessionID))
-    if (holder && !isSelf) return fail(HELD_TOKEN)
+    if (holder && !isSelf) {
+      this.log.warn("refused a change: the token is already held", { view, dir: i.dir, sessionID: i.sessionID })
+      return fail(HELD_TOKEN)
+    }
     const config: Config = { endpoint: ep.mcp, token, wakeUnattached: i.wakeUnattached ?? cur.wakeUnattached }
     this.store =
       view === "session"
         ? connectSession(this.store, i.sessionID, config)
         : connectDirectory(this.store, i.dir, this.store.dirs[i.dir]!.claim!, config)
+    this.log.info("connection changed", {
+      view,
+      dir: i.dir,
+      sessionID: i.sessionID,
+      endpoint: ep.mcp,
+      wakeUnattached: config.wakeUnattached,
+      rotated: config.token !== cur.token,
+    })
     await this.persist()
     return { ok: true }
   }
@@ -186,6 +217,7 @@ export class Manager {
       wakeUnattached: c.wake,
       attached: this.isAttached(c),
     })
+    this.log.info("tested the connection", { connection: c.key, ok: r.ok, httpStatus: r.httpStatus })
     if (r.ok) return { ok: true, detail: `CoNexus answered HTTP ${r.httpStatus}.` }
     if (r.httpStatus === 401 || r.httpStatus === 403) return { ok: false, detail: `CoNexus rejected the token (HTTP ${r.httpStatus}).` }
     if (r.httpStatus === 0) return { ok: false, detail: "CoNexus is unreachable at that URL." }
@@ -194,6 +226,7 @@ export class Manager {
 
   async disconnect(i: { dir: string; sessionID: string }): Promise<Result> {
     this.store = stateDisconnect(this.store, i.dir, i.sessionID)
+    this.log.info("disconnected", { dir: i.dir, sessionID: i.sessionID })
     await this.persist()
     return { ok: true }
   }
@@ -201,6 +234,7 @@ export class Manager {
   async takeOver(i: { dir: string; sessionID: string }): Promise<Result> {
     if (!this.store.dirs[i.dir]) return fail("This folder is not connected.")
     this.store = stateTakeOver(this.store, i.dir, i.sessionID)
+    this.log.info("took over the folder", { dir: i.dir, sessionID: i.sessionID })
     await this.persist()
     return { ok: true }
   }
@@ -210,6 +244,7 @@ export class Manager {
     if (!d) return fail("This folder is not connected.")
     if (d.claim !== undefined) return fail("This folder is held by another session; take over instead.")
     this.store = claimFree(this.store, i.dir, i.sessionID)
+    this.log.info("claimed the folder", { dir: i.dir, sessionID: i.sessionID })
     await this.persist()
     return { ok: true }
   }
@@ -218,6 +253,7 @@ export class Manager {
     const next = stateSessionRemoved(this.store, sessionID)
     if (next === this.store) return
     this.store = next
+    this.log.info("released the connection of a removed session", { sessionID })
     await this.persist()
   }
 
@@ -269,6 +305,7 @@ export class Manager {
       const sameTarget = w && api?.ok && api.api === c.api && w.config.token === c.token
       if (!w || !sameTarget) {
         this.conns.delete(key)
+        c.log.info("delivery connection closed", { reason: w ? "url or token changed" : "disconnected" })
         stopping.push(this.close(c))
       } else {
         c.target = w.target
@@ -280,7 +317,7 @@ export class Manager {
       if (this.conns.has(key)) continue
       const ep = deriveEndpoints(w.config.endpoint)
       if (!ep.ok) {
-        this.ports.log("error", `stored endpoint for ${key} is invalid: ${ep.error}`)
+        this.log.error("stored endpoint is invalid", { connection: key, reason: ep.error })
         continue
       }
       this.open(key, ep.api, w.config, w.target)
@@ -289,6 +326,7 @@ export class Manager {
 
   private open(key: string, api: string, config: Config, target: string): void {
     const abort = new AbortController()
+    const log = this.log.with({ connection: key, api })
     const c: Conn = {
       key,
       api,
@@ -299,11 +337,14 @@ export class Manager {
       working: false,
       attachedAt: 0,
       health: "connecting",
+      postOk: true,
+      log,
       timer: setInterval(() => void this.post(c), this.opts.heartbeatMs),
       stream: Promise.resolve(),
     }
     c.timer.unref?.()
     this.conns.set(key, c)
+    log.info("delivery connection opened", { target })
     void this.post(c)
     c.stream = connectStream({
       endpoint: api,
@@ -314,7 +355,7 @@ export class Manager {
       stallMs: this.opts.stallMs,
       onState: (health) => (c.health = health),
       onOpen: () => void this.post(c),
-      onError: (m) => this.ports.log("warn", `${api}: ${m}`),
+      log,
       onFrame: (f) => this.onFrame(c, f),
     })
   }
@@ -326,11 +367,12 @@ export class Manager {
         : `[conexus delivery] ${String(frame?.reason ?? "update")}: check your CoNexus tools.`
     const state = { attached: this.isAttached(c), wakeUnattached: c.wake, working: c.working }
     if (!acceptFrame(state)) {
-      this.ports.log("info", "dropped a frame: session is idle, no UI attached and wakeUnattached is off")
+      c.log.info("dropped a frame: session is idle, no UI attached and wakeUnattached is off", { target: c.target })
       void this.post(c) // tell CoNexus so it stops sending until a UI attaches
       return
     }
-    this.ports.deliver(c.target, text).catch((e) => this.ports.log("error", `delivery to ${c.target} failed: ${(e as Error).message}`))
+    c.log.debug("delivering a frame", { target: c.target, bytes: text.length, steer: c.working })
+    this.ports.deliver(c.target, text).catch((e) => c.log.error("delivery to the session failed", { target: c.target, error: errorCode(e), detail: (e as Error).message }))
   }
 
   private isAttached(c: Conn): boolean {
@@ -345,7 +387,14 @@ export class Manager {
       wakeUnattached: c.wake,
       attached: this.isAttached(c),
     }).then((r) => {
-      if (!r.ok) this.ports.log("warn", `status POST to ${c.api} failed (${r.httpStatus || "unreachable"})`)
+      if (r.ok === c.postOk) return
+      c.postOk = r.ok
+      if (r.ok) c.log.info("status posts reach CoNexus again")
+      else
+        c.log.warn("status post failed", {
+          httpStatus: r.httpStatus || undefined,
+          reason: r.httpStatus === 0 ? "CoNexus is unreachable" : r.httpStatus === 401 || r.httpStatus === 403 ? "CoNexus rejected the token" : "unexpected answer",
+        })
     })
   }
 

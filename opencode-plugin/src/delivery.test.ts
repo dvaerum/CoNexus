@@ -3,6 +3,15 @@ import assert from "node:assert/strict"
 import http from "node:http"
 import type { AddressInfo } from "node:net"
 import { SseParser, connectStream, postStatus, acceptFrame } from "./delivery.ts"
+import { createLogger, type Fields, type Level } from "./log.ts"
+
+const recorder = () => {
+  const lines: Array<{ level: Level; message: string; fields: Fields }> = []
+  const log = createLogger((level, message, fields) => void lines.push({ level, message, fields }))
+  // Warnings and errors, rendered as one string each.
+  const problems = () => lines.filter((l) => l.level === "warn" || l.level === "error").map((l) => `${l.message} ${JSON.stringify(l.fields)}`)
+  return { log, lines, problems }
+}
 
 // ── SSE parser ────────────────────────────────────────────────────────
 test("parser: one event in one chunk", () => {
@@ -176,21 +185,21 @@ test("connectStream keeps retrying after an error status and reports it", async 
     },
     async (base) => {
       const frames: any[] = []
-      const errors: string[] = []
+      const rec = recorder()
       const ac = new AbortController()
       void connectStream({
         endpoint: base,
         token: "t",
         signal: ac.signal,
         onFrame: (f) => frames.push(f),
-        onError: (e) => errors.push(e),
+        log: rec.log,
         minDelayMs: 5,
         maxDelayMs: 20,
       })
       await until(() => frames.length === 1)
       ac.abort()
-      assert.equal(errors.length >= 2, true)
-      assert.match(errors[0]!, /401/)
+      assert.equal(rec.problems().length >= 2, true)
+      assert.match(rec.problems()[0]!, /401/)
     },
   )
 })
@@ -204,13 +213,13 @@ test("connectStream ignores a payload that is not JSON and keeps going", async (
     },
     async (base) => {
       const frames: any[] = []
-      const errors: string[] = []
+      const rec = recorder()
       const ac = new AbortController()
-      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: (f) => frames.push(f), onError: (e) => errors.push(e), minDelayMs: 5, maxDelayMs: 20 })
+      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: (f) => frames.push(f), log: rec.log, minDelayMs: 5, maxDelayMs: 20 })
       await until(() => frames.length === 1)
       ac.abort()
       assert.equal(frames[0].ok, 1)
-      assert.equal(errors.some((e) => /not json|JSON/i.test(e)), true)
+      assert.equal(rec.problems().some((e) => /not valid JSON/.test(e)), true)
     },
   )
 })
@@ -241,19 +250,19 @@ test("connectStream treats an open stream that delivers no bytes as stalled: rep
       res.flushHeaders()
     },
     async (base) => {
-      const errors: string[] = []
+      const rec = recorder()
       const states: string[] = []
       const ac = new AbortController()
       void connectStream({
         endpoint: base, token: "t", signal: ac.signal, onFrame: () => {},
-        onError: (e) => errors.push(e), onState: (s) => states.push(s),
+        log: rec.log, onState: (s) => states.push(s),
         stallMs: 60, minDelayMs: 5, maxDelayMs: 20,
       })
       await until(() => connections >= 2)
       ac.abort()
-      assert.match(errors[0]!, /no bytes/)
-      assert.match(errors[0]!, /proxy_buffering off/)
-      assert.match(errors[0]!, /X-Accel-Buffering/)
+      assert.match(rec.problems()[0]!, /stalled/)
+      assert.match(rec.problems()[0]!, /proxy_buffering off/)
+      assert.match(rec.problems()[0]!, /X-Accel-Buffering/)
       assert.equal(states.includes("stalled"), true)
     },
   )
@@ -264,12 +273,12 @@ test("connectStream also catches a stall before any response headers (a proxy th
   await withServer(
     () => void connections++, // never answers
     async (base) => {
-      const errors: string[] = []
+      const rec = recorder()
       const ac = new AbortController()
-      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, onError: (e) => errors.push(e), stallMs: 60, minDelayMs: 5, maxDelayMs: 20 })
+      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, log: rec.log, stallMs: 60, minDelayMs: 5, maxDelayMs: 20 })
       await until(() => connections >= 2)
       ac.abort()
-      assert.match(errors[0]!, /no bytes/)
+      assert.match(rec.problems()[0]!, /stalled/)
     },
   )
 })
@@ -282,13 +291,13 @@ test("a stream that keeps delivering pings is never stalled", async () => {
       res.on("close", () => clearInterval(t))
     },
     async (base) => {
-      const errors: string[] = []
+      const rec = recorder()
       const states: string[] = []
       const ac = new AbortController()
-      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, onError: (e) => errors.push(e), onState: (s) => states.push(s), stallMs: 80, minDelayMs: 5, maxDelayMs: 20 })
+      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, log: rec.log, onState: (s) => states.push(s), stallMs: 80, minDelayMs: 5, maxDelayMs: 20 })
       await new Promise((r) => setTimeout(r, 400))
       ac.abort()
-      assert.deepEqual(errors, [])
+      assert.deepEqual(rec.problems(), [])
       assert.deepEqual(states, ["connecting", "connected"])
     },
   )
@@ -338,13 +347,13 @@ test("aborting while waiting on a stalled stream ends connectStream without a st
   await withServer(
     () => {},
     async (base) => {
-      const errors: string[] = []
+      const rec = recorder()
       const ac = new AbortController()
-      const p = connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, onError: (e) => errors.push(e), stallMs: 5000, minDelayMs: 5 })
+      const p = connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, log: rec.log, stallMs: 5000, minDelayMs: 5 })
       await new Promise((r) => setTimeout(r, 30))
       ac.abort()
       await p
-      assert.deepEqual(errors, [])
+      assert.deepEqual(rec.problems(), [])
     },
   )
 })

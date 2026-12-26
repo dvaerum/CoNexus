@@ -4,6 +4,7 @@
 runtimes next to the AoE plugin; changes ADR-0021's frame content (adds server-rendered text) and
 its status POST (adds two fields).
 **Builds on**: ADR-0021, ADR-0026 (`directive_due`), ADR-0029 (module parity).
+**Amended by**: ADR-0034 (the server part is an Effect plugin so that its diagnostics reach OpenCode's log).
 **Plan and phases**: [`docs/proposals/delivery-clients-opencode-claude-code.md`](../proposals/delivery-clients-opencode-claude-code.md).
 
 ## Context
