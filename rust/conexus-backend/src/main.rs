@@ -28,12 +28,14 @@ mod delivery_transport;
 mod instructions;
 mod json_sanitize;
 mod operator_events;
+mod presence;
 mod principal_resolve;
 mod read_limits;
 mod rest_gate;
 mod rest_handlers;
 mod rest_principal;
 mod server;
+mod session_registry;
 mod uds;
 
 use std::path::PathBuf;
@@ -148,11 +150,29 @@ async fn main() -> Result<()> {
         operator_events: operator_events::OperatorEventsHub::new(),
         delivery_transport: delivery_transport::DeliveryTransportHub::new(),
         delivery_scheduler: delivery_scheduler::SchedulerState::new(),
+        session_registry: session_registry::SessionRegistry::new(),
         sea_orm_db,
     });
 
     background_tasks::spawn_all(&shared);
 
+    let mcp_router = build_mcp_router(shared.clone());
+    let api_router = build_api_router(shared.clone());
+    let app = Router::new()
+        .merge(mcp_router)
+        .nest("/api", api_router)
+        .with_state(shared.clone());
+
+    uds::serve_router_unix(&cli.uds, app)
+        .await
+        .with_context(|| format!("serve {}", cli.uds.display()))
+}
+
+/// The `/mcp` sub-router: rmcp's streamable-HTTP service behind the identity
+/// gate, with agent connection tracking (ADR-0033) between them so it sees
+/// the resolved principal. Factored out of `main()` so tests can drive the
+/// real stack.
+fn build_mcp_router(shared: Arc<SharedState>) -> Router<Arc<SharedState>> {
     let shared_for_factory = shared.clone();
     let mcp_service: StreamableHttpService<ConexusServer, LocalSessionManager> =
         StreamableHttpService::new(
@@ -168,22 +188,16 @@ async fn main() -> Result<()> {
             StreamableHttpServerConfig::default().disable_allowed_hosts(),
         );
 
-    let mcp_router =
-        Router::new()
-            .nest_service("/mcp", mcp_service)
-            .layer(middleware::from_fn_with_state(
-                shared.clone(),
-                auth_gate::require_identity,
-            ));
-    let api_router = build_api_router(shared.clone());
-    let app = Router::new()
-        .merge(mcp_router)
-        .nest("/api", api_router)
-        .with_state(shared.clone());
-
-    uds::serve_router_unix(&cli.uds, app)
-        .await
-        .with_context(|| format!("serve {}", cli.uds.display()))
+    Router::new()
+        .nest_service("/mcp", mcp_service)
+        .layer(middleware::from_fn_with_state(
+            shared.clone(),
+            session_registry::track_agent_connections,
+        ))
+        .layer(middleware::from_fn_with_state(
+            shared,
+            auth_gate::require_identity,
+        ))
 }
 
 /// Builds the `/api` sub-router: three tiers (`api_public`,
@@ -366,6 +380,7 @@ fn build_api_router(shared: Arc<SharedState>) -> Router<Arc<SharedState>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// Same tempdir-backed, dual-connection (`rusqlite` + sea-orm, same
     /// file) `SharedState` construction every other test module in this
@@ -389,6 +404,7 @@ mod tests {
             operator_events: operator_events::OperatorEventsHub::new(),
             delivery_transport: delivery_transport::DeliveryTransportHub::new(),
             delivery_scheduler: delivery_scheduler::SchedulerState::new(),
+            session_registry: session_registry::SessionRegistry::new(),
             sea_orm_db,
         })
     }
@@ -511,5 +527,238 @@ mod tests {
             .await,
             200
         );
+    }
+
+    // -- Agent presence through the real /mcp stack (ADR-0033) ---------
+
+    /// A response whose connection stays open until [`OpenResponse::close`].
+    struct OpenResponse {
+        response: hyper::Response<hyper::body::Incoming>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl OpenResponse {
+        /// Simulates the client vanishing mid-response.
+        fn close(self) {
+            drop(self.response);
+            self.task.abort();
+        }
+    }
+
+    async fn spawn_mcp_router(shared: Arc<SharedState>) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("mcp-router-test.sock");
+        let app = build_mcp_router(shared.clone()).with_state(shared);
+        let path_for_server = socket_path.clone();
+        tokio::spawn(async move {
+            let _ = uds::serve_router_unix(&path_for_server, app).await;
+        });
+        for _ in 0..50 {
+            if socket_path.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        (dir, socket_path)
+    }
+
+    async fn mcp_send(
+        socket_path: &std::path::Path,
+        method: &str,
+        token: Option<&str>,
+        session: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> OpenResponse {
+        let stream = tokio::net::UnixStream::connect(socket_path).await.unwrap();
+        let io = hyper_util::rt::TokioIo::new(stream);
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await.unwrap();
+        let task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let mut builder = hyper::Request::builder()
+            .method(method)
+            .uri("/mcp")
+            .header("host", "localhost")
+            .header("accept", "application/json, text/event-stream");
+        if let Some(token) = token {
+            builder = builder.header("authorization", format!("Bearer {token}"));
+        }
+        if let Some(session) = session {
+            builder = builder.header("mcp-session-id", session);
+        }
+        let request = match body {
+            Some(body) => builder
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string())),
+            None => builder.body(axum::body::Body::empty()),
+        }
+        .unwrap();
+        let response = sender.send_request(request).await.unwrap();
+        OpenResponse { response, task }
+    }
+
+    /// `initialize` + `notifications/initialized`; returns the session id.
+    async fn mcp_session(socket_path: &std::path::Path, token: &str) -> String {
+        let init = mcp_send(
+            socket_path,
+            "POST",
+            Some(token),
+            None,
+            Some(
+                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-03-26", "capabilities": {},
+                "clientInfo": {"name": "presence-test", "version": "0"}}}),
+            ),
+        )
+        .await;
+        let session = init.response.headers()["mcp-session-id"]
+            .to_str()
+            .unwrap()
+            .to_string();
+        init.close();
+        let ack = mcp_send(
+            socket_path,
+            "POST",
+            Some(token),
+            Some(&session),
+            Some(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})),
+        )
+        .await;
+        assert_eq!(ack.response.status(), 202);
+        ack.close();
+        session
+    }
+
+    async fn insert_worker(shared: &Arc<SharedState>, agent_id: &str, token: &str) {
+        let guard = shared.conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO agents (token, agent_id, created_at, status, \
+                 working_directory, agent_role) VALUES (?1, ?2, '2026-01-01T00:00:00Z', \
+                 'active', '/tmp', 'worker')",
+                [token, agent_id],
+            )
+            .unwrap();
+    }
+
+    /// Polls `cond` for up to 3 s: a dropped connection is observed on the
+    /// server asynchronously.
+    async fn eventually(mut cond: impl FnMut() -> bool) -> bool {
+        for _ in 0..60 {
+            if cond() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        cond()
+    }
+
+    fn open_connections(shared: &SharedState, agent_id: &str) -> u32 {
+        shared
+            .session_registry
+            .connections(agent_id)
+            .map_or(0, |c| c.open)
+    }
+
+    #[tokio::test]
+    async fn a_standalone_mcp_stream_counts_until_the_client_goes_away() {
+        let shared = test_shared_state().await;
+        insert_worker(&shared, "alice", "tok-alice").await;
+        let (_dir, socket) = spawn_mcp_router(shared.clone()).await;
+        let session = mcp_session(&socket, "tok-alice").await;
+        assert_eq!(
+            open_connections(&shared, "alice"),
+            0,
+            "a short request holds nothing"
+        );
+
+        let stream = mcp_send(&socket, "GET", Some("tok-alice"), Some(&session), None).await;
+        assert_eq!(stream.response.status(), 200);
+        assert!(eventually(|| open_connections(&shared, "alice") == 1).await);
+        assert!(shared
+            .presence()
+            .presence_of("alice", presence::Standing::Active)
+            .has(presence::Source::McpConnection));
+
+        stream.close();
+        assert!(
+            eventually(|| open_connections(&shared, "alice") == 0).await,
+            "a vanished client must not leave the agent connected"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_streams_for_one_agent_keep_it_connected_until_both_are_gone() {
+        let shared = test_shared_state().await;
+        insert_worker(&shared, "alice", "tok-alice").await;
+        let (_dir, socket) = spawn_mcp_router(shared.clone()).await;
+        let session = mcp_session(&socket, "tok-alice").await;
+
+        let first = mcp_send(&socket, "GET", Some("tok-alice"), Some(&session), None).await;
+        let second = mcp_send(&socket, "GET", Some("tok-alice"), Some(&session), None).await;
+        // rmcp lets a newer standalone stream replace the older one, so the
+        // count is whatever is genuinely open: never negative, never stuck.
+        assert!(eventually(|| open_connections(&shared, "alice") >= 1).await);
+        first.close();
+        second.close();
+        assert!(eventually(|| open_connections(&shared, "alice") == 0).await);
+    }
+
+    #[tokio::test]
+    async fn a_parked_wait_for_events_is_a_connection_that_ends_with_its_client() {
+        let shared = test_shared_state().await;
+        insert_worker(&shared, "alice", "tok-alice").await;
+        let (_dir, socket) = spawn_mcp_router(shared.clone()).await;
+        let session = mcp_session(&socket, "tok-alice").await;
+
+        let parked = mcp_send(
+            &socket,
+            "POST",
+            Some("tok-alice"),
+            Some(&session),
+            Some(
+                json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "wait_for_events", "arguments": {"timeout_seconds": 30}}}),
+            ),
+        )
+        .await;
+        assert_eq!(parked.response.status(), 200);
+        assert!(eventually(|| shared.waiter_registry.waiter_count("alice") == 1).await);
+        let waiting = shared
+            .presence()
+            .presence_of("alice", presence::Standing::Active);
+        assert!(waiting.online && waiting.waiting, "{waiting:?}");
+        assert!(waiting.has(presence::Source::McpConnection));
+
+        parked.close();
+        assert!(eventually(|| open_connections(&shared, "alice") == 0).await);
+        // The tool call itself keeps running until its own timeout (rmcp does
+        // not cancel it), so the waiter registry still lists a waiter: the
+        // reason it is not a presence source.
+        assert_eq!(shared.waiter_registry.waiter_count("alice"), 1);
+        let gone = shared
+            .presence()
+            .presence_of("alice", presence::Standing::Active);
+        assert!(!gone.waiting, "{gone:?}");
+        assert!(!gone.has(presence::Source::McpConnection));
+    }
+
+    #[tokio::test]
+    async fn any_authenticated_request_is_recent_activity_and_an_anonymous_one_is_nothing() {
+        let shared = test_shared_state().await;
+        insert_worker(&shared, "alice", "tok-alice").await;
+        let (_dir, socket) = spawn_mcp_router(shared.clone()).await;
+
+        let anonymous = mcp_send(&socket, "POST", None, None, Some(json!({}))).await;
+        assert_eq!(anonymous.response.status(), 401);
+        let wrong = mcp_send(&socket, "POST", Some("nope"), None, Some(json!({}))).await;
+        assert_eq!(wrong.response.status(), 401);
+        assert_eq!(shared.session_registry.connections("alice"), None);
+
+        mcp_session(&socket, "tok-alice").await;
+        let p = shared
+            .presence()
+            .presence_of("alice", presence::Standing::Active);
+        assert_eq!(p.via, vec![presence::Source::McpRecent]);
     }
 }

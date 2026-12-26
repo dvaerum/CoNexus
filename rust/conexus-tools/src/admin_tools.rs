@@ -1858,19 +1858,15 @@ fn require_agents_terminate_capability(principal: Option<&Principal>) -> Option<
 /// ordering -- this crate's single-transaction-per-call design makes
 /// "after the write succeeds" the equivalent moment).
 ///
-/// **Documented, bounded scope gap (same shape as PR9/PR11's)**:
-/// Python's `session_registry.close_streams_for_agent` closes any
-/// live `GET /mcp` SSE push stream so presence flips OFFLINE
-/// immediately; `session_registry` has no Rust equivalent anywhere in
-/// this workspace yet (Phase D5's own admin_tools research already
-/// deferred this -- decision 2). `closed_streams` is therefore always
-/// `0` here -- the key is still PRESENT (matching Python's own
-/// `.get("closed_streams", 0)`-shaped response, not a missing field),
-/// and the auto_event_loop flip + waiter-wake this function DOES
-/// perform already correctly flips a WAITING agent's presence via the
-/// wake-loop's own flag-recheck arm; only an SSE-only-connected,
-/// currently-non-parked agent keeps its stream open until its own
-/// natural reconnect.
+/// **Documented, bounded scope gap**: Python's
+/// `session_registry.close_streams_for_agent` closes any live `GET /mcp`
+/// SSE push stream. The backend's `session_registry` (ADR-0033) only
+/// counts connections for presence and holds no handle to close them,
+/// so `closed_streams` is always `0` here -- the key is still PRESENT
+/// (matching Python's own `.get("closed_streams", 0)`-shaped response).
+/// Presence itself is unaffected: the `auto_event_loop` flip makes the
+/// agent read offline at once (a paused agent is offline whatever is
+/// connected) and the waiter-wake below ends a parked `wait_for_events`.
 ///
 /// Phase G: `conn` is `&tokio::sync::Mutex<Connection>`, not a bare
 /// `&Connection` -- this is `async fn` now (`agent_action_repository`'s
@@ -2032,7 +2028,7 @@ pub async fn reconnect_agent(
 /// active agent's parked waiter -- the same broadcast idiom
 /// `PurgeAgentTool`/`create_task` already establish (`list_active()`
 /// then `notify()` each). `closed_streams` is always `0` -- see
-/// [`disconnect_agent`]'s doc for the documented session_registry gap,
+/// [`disconnect_agent`]'s doc for the documented closed-streams gap,
 /// which applies fleet-wide here too.
 ///
 /// Phase G: `conn` is `&tokio::sync::Mutex<Connection>`, not a bare

@@ -1339,6 +1339,7 @@ mod subject_backfill_tests {
             operator_events: crate::operator_events::OperatorEventsHub::new(),
             delivery_transport: crate::delivery_transport::DeliveryTransportHub::new(),
             delivery_scheduler: crate::delivery_scheduler::SchedulerState::new(),
+            session_registry: crate::session_registry::SessionRegistry::new(),
             sea_orm_db,
         });
         (dir, shared)
@@ -1536,6 +1537,7 @@ mod claude_session_monitor_tests {
             operator_events: crate::operator_events::OperatorEventsHub::new(),
             delivery_transport: crate::delivery_transport::DeliveryTransportHub::new(),
             delivery_scheduler: crate::delivery_scheduler::SchedulerState::new(),
+            session_registry: crate::session_registry::SessionRegistry::new(),
             sea_orm_db,
         });
         (dir, shared)

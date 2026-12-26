@@ -94,12 +94,26 @@ pub struct SharedState {
     /// reached from a REST handler or `Tool::call`, only from
     /// `crate::delivery_scheduler`'s own tick.
     pub delivery_scheduler: crate::delivery_scheduler::SchedulerState,
+    /// Live `/mcp` connections per agent (ADR-0033), one instance per backend
+    /// process. Read only through [`SharedState::presence`].
+    pub session_registry: crate::session_registry::SessionRegistry,
     /// Phase G (sea-orm migration): the sea-orm connection repositories
     /// converted onto sea-orm use, opened ONCE at boot alongside `conn`
     /// above against the SAME underlying SQLite file -- see
     /// `conexus_auth::tool::ToolCallContext::sea_orm_db`'s own doc for
     /// why both connection types coexist during the migration.
     pub sea_orm_db: sea_orm::DatabaseConnection,
+}
+
+impl SharedState {
+    /// The registries agent presence is derived from (ADR-0033).
+    pub fn presence(&self) -> crate::presence::Sources<'_> {
+        crate::presence::Sources {
+            waiters: &self.waiter_registry,
+            sessions: &self.session_registry,
+            delivery: &self.delivery_transport,
+        }
+    }
 }
 
 /// [`ProgressSink`] backed by a real MCP [`Peer`]/[`ProgressToken`]
@@ -394,8 +408,9 @@ const MUTATING_TOOL_NAMES: &[&str] = &[
 
 /// Port of `_push_dashboard_data_changed`'s operator-hub half (the
 /// OTHER fan-out target, `session_registry.fanout_to_all` -- agent-
-/// scoped `GET /mcp` SSE streams -- has no Rust equivalent yet, same
-/// documented gap as `/api/agents`'s presence signal). Called from
+/// scoped `GET /mcp` SSE streams -- has no Rust equivalent: rmcp owns
+/// server push, and [`crate::session_registry`] only counts connections
+/// for presence). Called from
 /// BOTH `dispatch_rest_tool` and `call_tool` (below) after a
 /// SUCCESSFUL dispatch -- the one point both REST and MCP tool calls
 /// converge, so a single call here covers a REST-composed mutation
@@ -445,6 +460,24 @@ pub(crate) fn publish_messages_dashboard_change(shared: &Arc<SharedState>, actio
     }));
 }
 
+/// Terminating, purging or re-keying an agent ends the identity every earlier
+/// connection was made under, so none of them may keep it looking online
+/// (ADR-0033). Called from the same two convergence points as
+/// [`publish_dashboard_change`], after a successful dispatch.
+fn revoke_presence_after(
+    shared: &Arc<SharedState>,
+    tool_name: &str,
+    arguments: &serde_json::Value,
+    result: &ToolResult,
+) {
+    if !matches!(result, ToolResult::Ok { .. }) || !crate::presence::revokes_presence(tool_name) {
+        return;
+    }
+    if let Some(agent_id) = arguments.get("agent_id").and_then(|v| v.as_str()) {
+        shared.presence().revoke(agent_id);
+    }
+}
+
 pub(crate) async fn dispatch_rest_tool(
     shared: &Arc<SharedState>,
     tool_name: &str,
@@ -480,6 +513,7 @@ pub(crate) async fn dispatch_rest_tool(
     )
     .await;
     publish_dashboard_change(shared, tool_name, &result);
+    revoke_presence_after(shared, tool_name, &arguments, &result);
     log_failed_tool_result(tool_name, &result);
     Ok(result)
 }
@@ -646,6 +680,7 @@ impl ServerHandler for ConexusServer {
         )
         .await;
         publish_dashboard_change(&self.shared, &name, &result);
+        revoke_presence_after(&self.shared, &name, &arguments, &result);
         log_failed_tool_result(&name, &result);
         Ok(tool_result_to_call_tool_result(&result).into())
     }
