@@ -89,6 +89,7 @@ describe("widgetKindFor — type→widget mapping", () => {
     ["int_days", "int_days"],
     ["int_ms", "int_ms"],
     ["int_duration", "int_duration"],
+    ["int_count", "int_count"],
     ["url", "text"],
     ["template", "text"],
     ["secret", "secret"],
@@ -135,17 +136,27 @@ describe("SettingControl — each kind renders the right control", () => {
     expect(html).not.toContain("days")
   })
 
-  it("int_duration → a number input + a unit select (minutes/hours/days)", () => {
+  it("int_duration → a number input + a unit select (seconds/minutes/hours/days)", () => {
     const html = renderControl(
       entry({ type: "int", widget: "int_duration", default: 604800 }),
     )
     expect(html).toMatch(/<input[^>]*type="number"/)
     expect(html).toMatch(/<select/)
+    expect(html).toContain("seconds")
     expect(html).toContain("minutes")
     expect(html).toContain("hours")
     expect(html).toContain("days")
     // 604800s = 7 days: the amount input seeds to 7 and unit to days.
     expect(html).toMatch(/value="7"/)
+  })
+
+  it("int_count → a bare number input, no unit select", () => {
+    const html = renderControl(
+      entry({ type: "int", widget: "int_count", default: 10 }),
+    )
+    expect(html).toMatch(/<input[^>]*type="number"[^>]*value="10"/)
+    expect(html).not.toMatch(/<select/)
+    expect(html).not.toMatch(/minutes|seconds|hours|days/)
   })
 
   it("url → a text input", () => {
@@ -165,7 +176,7 @@ describe("SettingControl — each kind renders the right control", () => {
 })
 
 describe("int_duration — seconds ⇄ {amount, unit} conversion", () => {
-  it("secondsToParts picks the largest whole unit", () => {
+  it("secondsToParts picks the largest unit that divides evenly", () => {
     expect(secondsToParts(604800)).toEqual({ amount: 7, unit: "days" })
     expect(secondsToParts(3600)).toEqual({ amount: 1, unit: "hours" })
     expect(secondsToParts(120)).toEqual({ amount: 2, unit: "minutes" })
@@ -173,21 +184,42 @@ describe("int_duration — seconds ⇄ {amount, unit} conversion", () => {
     expect(secondsToParts(5400)).toEqual({ amount: 90, unit: "minutes" })
   })
 
-  it("secondsToParts treats 0/negative as 0 days", () => {
+  it("secondsToParts is exact below a minute and for any non-multiple", () => {
+    expect(secondsToParts(30)).toEqual({ amount: 30, unit: "seconds" })
+    expect(secondsToParts(1)).toEqual({ amount: 1, unit: "seconds" })
+    expect(secondsToParts(90)).toEqual({ amount: 90, unit: "seconds" })
+    expect(secondsToParts(3601)).toEqual({ amount: 3601, unit: "seconds" })
+  })
+
+  it("every whole number of seconds round-trips through parts", () => {
+    for (const total of [1, 30, 59, 60, 61, 90, 119, 3599, 3600, 5400, 86399, 86400, 604800, 315360000]) {
+      const { amount, unit } = secondsToParts(total)
+      expect(partsToSeconds(amount, unit)).toBe(total)
+    }
+  })
+
+  it("secondsToParts shows 0 in the caller's preferred unit (default days)", () => {
     expect(secondsToParts(0)).toEqual({ amount: 0, unit: "days" })
     expect(secondsToParts(-5)).toEqual({ amount: 0, unit: "days" })
+    expect(secondsToParts(0, "seconds")).toEqual({ amount: 0, unit: "seconds" })
   })
 
   it("partsToSeconds is the inverse", () => {
     expect(partsToSeconds(7, "days")).toBe(604800)
     expect(partsToSeconds(2, "hours")).toBe(7200)
     expect(partsToSeconds(30, "minutes")).toBe(1800)
+    expect(partsToSeconds(30, "seconds")).toBe(30)
     expect(partsToSeconds(-1, "days")).toBe(0)
   })
 
-  it("formatDuration renders human copy, 0 = never stop", () => {
+  it("formatDuration renders human copy; 0 uses the schema's meaning", () => {
     expect(formatDuration(604800)).toBe("7 days")
-    expect(formatDuration(0)).toBe("never stop")
+    expect(formatDuration(30)).toBe("30 seconds")
+    expect(formatDuration(3600)).toBe("1 hour")
+    expect(formatDuration(60)).toBe("1 minute")
+    expect(formatDuration(1)).toBe("1 second")
+    expect(formatDuration(0)).toBe("0 seconds")
+    expect(formatDuration(0, "never stop")).toBe("0 (never stop)")
   })
 })
 
@@ -232,6 +264,32 @@ describe("group ordering", () => {
     expect([...GROUP_ORDER.map((g) => g.group)].sort()).toEqual(
       [...backendGroups].sort(),
     )
+  })
+
+  // `widgetKindFor` silently falls back to the `type` for a widget it
+  // doesn't know (an int count rendered as "ms"), so a new Rust widget
+  // must show up in the TS union and the mapping.
+  it("every SettingWidget the Rust registry defines is in the TS union and mapped", () => {
+    const rustSrc = readFileSync(
+      resolve(__dirname, "../../../rust/conexus-core/src/settings_schema.rs"),
+      "utf8",
+    )
+    const tsSrc = readFileSync(resolve(__dirname, "../lib/api/settings.ts"), "utf8")
+    const body = /pub enum SettingWidget \{([^}]*)\}/.exec(rustSrc)?.[1]
+    expect(body, "SettingWidget enum not found").toBeTruthy()
+    const rustWidgets = [...body!.matchAll(/^\s*([A-Z][A-Za-z]*),/gm)].map((m) =>
+      m[1]!.replace(/(?<!^)([A-Z])/g, "_$1").toLowerCase(),
+    )
+    const union = /widget:\s*((?:\|\s*'[a-z_]+'\s*)+)/.exec(tsSrc)?.[1] ?? ""
+    const tsWidgets = [...union.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]!)
+    expect([...tsWidgets].sort()).toEqual([...rustWidgets].sort())
+    // A deliberately wrong `type` proves the widget itself drove the kind.
+    for (const w of rustWidgets) {
+      const kind = widgetKindFor(
+        entry({ widget: w as SettingsSchemaEntry["widget"], type: "secret" }),
+      )
+      if (w.startsWith("int_")) expect(kind).toBe(w)
+    }
   })
 
   it("groupSchema keeps the delivery group, with its help text", () => {

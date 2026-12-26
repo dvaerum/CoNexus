@@ -128,6 +128,7 @@ pub async fn settings_schema(Extension(resolved): Extension<ResolvedRestPrincipa
                 "title": s.title,
                 "description": s.description,
                 "widget": s.widget,
+                "constraints": s.constraints,
             })
         })
         .collect();
@@ -4815,6 +4816,30 @@ mod tests {
             "expected the real settings schema, got: {body}"
         );
         assert_eq!(body["caller"]["confirmed_operator"], false);
+    }
+
+    #[tokio::test]
+    async fn settings_schema_exposes_int_constraints_for_duration_and_count_widgets() {
+        let resolved = resolved_forwarding("op1", conexus_core::capability::ProjectRole::Operator);
+        let body = body_json(settings_schema(Extension(resolved)).await).await;
+        let find = |key: &str| {
+            body["schema"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["key"] == key)
+                .unwrap_or_else(|| panic!("{key} missing from schema"))
+                .clone()
+        };
+        let delay = find("config_delivery_backoff_initial_seconds");
+        assert_eq!(delay["widget"], "int_duration");
+        assert_eq!(delay["constraints"]["unit"], "seconds");
+        assert_eq!(delay["constraints"]["min"], 0);
+        assert!(delay["constraints"]["zero_means"].is_string());
+        let cap = find("config_max_schedules_per_agent");
+        assert_eq!(cap["widget"], "int_count");
+        assert_eq!(cap["constraints"]["unit"], "count");
+        assert!(find("config_delivery_enabled")["constraints"].is_null());
     }
 
     #[tokio::test]

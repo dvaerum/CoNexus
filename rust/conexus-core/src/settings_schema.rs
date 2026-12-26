@@ -56,10 +56,62 @@ pub enum SettingWidget {
     IntDays,
     IntMs,
     IntDuration,
+    IntCount,
     Url,
     Secret,
     SecretPath,
     Template,
+}
+
+/// The unit an integer setting is STORED in. Presentation only: the
+/// dashboard converts to/from friendlier units, but the stored number
+/// never changes unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingUnit {
+    Seconds,
+    Count,
+}
+
+/// Ceiling on any duration setting, in seconds (10 years) -- the same
+/// bound `scheduled_directive_tools::MAX_INTERVAL_SECONDS` puts on a
+/// directive interval. Advisory for the dashboard: the settings write
+/// path does not enforce it.
+pub const MAX_DURATION_SECONDS: i64 = 315_360_000;
+
+/// What the dashboard needs to edit an integer setting without
+/// hardcoding assumptions about it. `min`/`max` are inclusive;
+/// zero is allowed iff `min <= 0`. `zero_means` is the operator-facing
+/// meaning of an entered 0 (`None` = 0 is just the number zero, no
+/// special behaviour worth a hint).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct IntConstraints {
+    pub unit: SettingUnit,
+    pub min: i64,
+    pub max: Option<i64>,
+    pub zero_means: Option<&'static str>,
+}
+
+impl IntConstraints {
+    /// A duration stored in seconds, capped at [`MAX_DURATION_SECONDS`].
+    const fn seconds(zero_means: Option<&'static str>) -> Self {
+        Self {
+            unit: SettingUnit::Seconds,
+            min: 0,
+            max: Some(MAX_DURATION_SECONDS),
+            zero_means,
+        }
+    }
+
+    /// A plain count (no upper bound enforced anywhere).
+    const fn count(zero_means: Option<&'static str>) -> Self {
+        Self {
+            unit: SettingUnit::Count,
+            min: 0,
+            max: None,
+            zero_means,
+        }
+    }
 }
 
 /// A setting's default value. Every real entry today is `Bool` or
@@ -104,6 +156,9 @@ pub struct SettingSpec {
     pub title: &'static str,
     pub description: &'static str,
     pub widget: Option<SettingWidget>,
+    /// Unit / range / zero-meaning for `IntDuration` and `IntCount`
+    /// widgets; `None` for every other widget.
+    pub constraints: Option<IntConstraints>,
 }
 
 /// The full settings-schema registry, in the exact order Python
@@ -119,6 +174,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow worker-to-worker messaging",
         description: "When on (default), workers and managers may use send_agent_message to message any agent. When off, direct agent-to-agent messaging is disabled for them entirely — the send_agent_message tool is hidden and they must use request_assistance to escalate to an admin.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_worker_self_assign",
@@ -129,6 +185,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow workers to self-assign tasks",
         description: "When on (default), workers may call assign_task using their own agent_token. When off, only the admin may assign tasks.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_worker_create_unassigned",
@@ -139,6 +196,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow workers to file unassigned tasks",
         description: "When on (default), workers may call assign_task with no agent_token to file work into the unassigned pool for any peer to claim. When off, only the admin may create tasks.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_worker_update_own_status",
@@ -149,6 +207,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow workers to update their own task status",
         description: "When on (default), workers may call update_task_status on tasks they are assigned to. When off, only the admin may transition task status.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_worker_view_foreign_tasks",
@@ -159,6 +218,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow workers to view tasks assigned to other agents",
         description: "When on (default), a worker's view_tasks / search_tasks / ask_project_rag calls are no longer scoped to just their own tasks plus the unassigned pool — they can also see and search tasks assigned to a DIFFERENT agent. When off, cross-agent task visibility is denied (a foreign-owned task_id resolves to the same phantom 'not found' a nonexistent task_id does, so a worker cannot enumerate foreign tasks). Does not affect who may edit or reassign a task — only who can see it.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_worker_comment_foreign_tasks",
@@ -169,6 +229,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow workers to comment on tasks assigned to other agents",
         description: "When on (default, implies view), a worker may call add_task_comment on a task assigned to a DIFFERENT agent — the comment is authored and timestamped as normal, and editing/deleting someone else's comment stays author-only regardless of this setting. When off, add_task_comment on a foreign-owned task is denied (same phantom 'not found' as an unassigned/nonexistent task). Never affects task status, reassignment, subtask creation, or bulk operations — those stay owner-only.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_auto_event_loop_global",
@@ -179,6 +240,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Agent event-loop (wake on inbox / task events)",
         description: "When on (default), worker agents are instructed to call wait_for_events on session start and after each event, so they wake automatically when messages or tasks arrive. When off, the wake-loop bootstrap text is omitted from serverInfo.instructions for every agent — workers fall back to human-prompted polling. Per-agent overrides live on the Agents tab (disabled here also disables every per-agent toggle).",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_event_idle_stop_seconds",
@@ -189,6 +251,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Stop the event-loop after idle",
         description: "How long an agent may sit in the wake-loop with NO real events (messages / task changes) before the server tells it to stop listening and go dormant. Measured across reconnects and reset by every real event (heartbeats and the profile-review greet do NOT count). When the window is exceeded, wait_for_events returns a stop_listening event and the agent exits its loop. Default 7 days; set to 0 to never stop (hold indefinitely). Re-waking a dormant agent is a manual/operator action.",
         widget: Some(SettingWidget::IntDuration),
+        constraints: Some(IntConstraints::seconds(Some("never stop (the agent may listen indefinitely)"))),
     },
     SettingSpec {
         key: "config_debug_eventloop",
@@ -199,6 +262,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Event-loop debug logging",
         description: "When on, the backend logs a detailed trace of the wait_for_events wake loop (which hold strategy each client gets, whether a connection parks vs re-polls, heartbeats sent, the adaptive hold-ladder phase, and events in/out) at a level the systemd journal captures — grep for \"EVENTLOOP\". Off by default; when unset it falls back to the CONEXUS_EVENTLOOP_DEBUG environment variable (the deploy default). Diagnostic only — leave off in normal operation.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_idle_reminder_enabled",
@@ -209,6 +273,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Idle backlog reminders",
         description: "When on (default), an agent sitting idle in the event loop that still has unaddressed work — unread messages and/or OPEN tasks assigned to it (not completed/cancelled/failed) — is periodically reminded with a listed summary and told to go handle it. An agent with no backlog is never reminded (it stays parked for free).",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_idle_reminder_interval_seconds",
@@ -219,6 +284,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Idle reminder interval",
         description: "How often to re-remind an idle agent that still has an unaddressed backlog. Default 1 hour. The reminder only fires when a backlog is actually present at the interval boundary.",
         widget: Some(SettingWidget::IntDuration),
+        constraints: Some(IntConstraints::seconds(Some("reminders off (an idle agent is never re-reminded)"))),
     },
     SettingSpec {
         key: "config_message_retention_days",
@@ -229,6 +295,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Auto-delete read messages older than",
         description: "The background pruner runs once every 24 hours and deletes rows from agent_messages where read=1 and timestamp is older than the configured window. Unread messages are never pruned. Set to 0 to disable (keep forever).",
         widget: Some(SettingWidget::IntDays),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_worker_update_own_profile",
@@ -239,6 +306,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow workers to edit their own profile",
         description: "When on (default), a worker may call update_agent_profile to edit or confirm its own self-authored profile. When off, a worker can still review (confirm) but not change its profile. Editing a profile is routing-neutral — this toggle is a governance preference, not a safety gate.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_manager_update_own_profile",
@@ -249,6 +317,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow managers to edit their own profile",
         description: "When on (default), a manager may call update_agent_profile to edit or confirm its own profile (the charter seeded at registration). When off, a manager can still review but not change its own profile.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_manager_curate_profiles",
@@ -259,6 +328,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow managers to curate worker profiles",
         description: "When on (default), a manager may edit any worker's profile in the project (curation). Managers may never edit another manager's profile regardless of this toggle. When off, managers may only edit their own profile (subject to the manager self-edit toggle).",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_profile_review_interval_days",
@@ -269,6 +339,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Remind agents to review their profile every",
         description: "How often an agent is nudged (on its event loop) to confirm or refresh its profile. The nudge fires when the profile has not been reviewed within this window, and always once on the first event-loop call of a new session. Set to 0 to disable the staleness nudge (the first-connect greet still fires once).",
         widget: Some(SettingWidget::IntDays),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_worker_self_schedule",
@@ -279,6 +350,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow agents to self-register scheduled directives",
         description: "When on (default), an agent may call create_scheduled_directive to register its own recurring directives (imperative 'do X' commands that fire when the agent next checks in at-or-after the interval). When off, only a manager (for its workers) or an operator/admin may create schedules on an agent's behalf. Guardrails (min-interval floor + max active loops per agent) always apply.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_allow_manager_curate_schedules",
@@ -289,6 +361,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Allow managers to curate worker schedules",
         description: "When on (default), a manager may create/update/delete scheduled directives on any WORKER in the project. Managers may never curate another manager's schedules regardless of this toggle. When off, managers may only manage their own schedules (subject to the self-schedule toggle).",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_min_schedule_interval_seconds",
@@ -299,6 +372,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Minimum schedule interval",
         description: "The floor (in seconds) on a scheduled directive's interval. create/update reject any interval below this value with a clear error. Since self-scheduling is on by default, this keeps an agent from registering a hot loop. Default 60s.",
         widget: Some(SettingWidget::IntDuration),
+        constraints: Some(IntConstraints::seconds(Some("no minimum (agents may register any interval)"))),
     },
     SettingSpec {
         key: "config_max_schedules_per_agent",
@@ -308,13 +382,8 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         group: SettingGroup::Scheduling,
         title: "Maximum active schedules per agent",
         description: "The cap on how many active (enabled) scheduled directives a single agent may hold at once. create/update reject a new schedule that would exceed this count. Completed/paused schedules do not count. Default 10.",
-        // Matches Python's literal spec verbatim, including its own
-        // apparent copy/paste choice: an int-COUNT setting (not a
-        // duration) still carries the `int_duration` widget hint, not
-        // `int_days`/a plain numeric widget. Preserved as-is per this
-        // migration's re-derive discipline -- a UI-hint quirk, not a
-        // behavioral bug worth silently fixing mid-port.
-        widget: Some(SettingWidget::IntDuration),
+        widget: Some(SettingWidget::IntCount),
+        constraints: Some(IntConstraints::count(Some("no schedules allowed (agents cannot create active ones)"))),
     },
     // -- Delivery transport / fallback push (ADR-0021) -----------------
     // The tunable per-project policy for when conexus pushes a skinny
@@ -330,6 +399,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Fallback delivery channel",
         description: "When on, conexus pushes skinny notifications (message/task id, title, status — never the body) to a worker's registered delivery transport when the agent falls behind (see the triggers below), so a session that isn't polling still gets poked. Off by default; a runtime (e.g. the AoE bridge) must also register the transport for a worker.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_delivery_on_unread_messages",
@@ -340,6 +410,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Deliver on unread messages",
         description: "Arm the fallback while the agent has unread inbox messages.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_delivery_on_unfinished_tasks",
@@ -350,6 +421,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Deliver on unfinished tasks",
         description: "Arm the fallback while the agent has OPEN tasks assigned to it (not completed/cancelled/failed).",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_delivery_on_unassigned_tasks",
@@ -360,6 +432,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Deliver on unassigned tasks",
         description: "Arm the fallback while there are unassigned tasks in the pool the agent could claim. Off by default — this can be noisy.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_delivery_on_due_directives",
@@ -370,6 +443,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Deliver on due scheduled directives",
         description: "Arm the fallback while the agent has a scheduled directive that is due now. On by default — a due directive is an explicit, deliberate obligation, not an ambient signal.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
     SettingSpec {
         key: "config_delivery_backoff_initial_seconds",
@@ -380,6 +454,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Initial re-ping delay",
         description: "First delay before re-pinging while a condition stays unmet. The delay widens on each re-ping (escalating backoff) up to the max, and resets the moment the condition clears.",
         widget: Some(SettingWidget::IntDuration),
+        constraints: Some(IntConstraints::seconds(Some("no backoff (re-pings repeat every post-ping cooldown)"))),
     },
     SettingSpec {
         key: "config_delivery_backoff_max_seconds",
@@ -390,6 +465,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Max re-ping delay",
         description: "The ceiling the escalating re-ping delay backs off to. Default 1 hour.",
         widget: Some(SettingWidget::IntDuration),
+        constraints: Some(IntConstraints::seconds(Some("no backoff (re-pings repeat every post-ping cooldown)"))),
     },
     SettingSpec {
         key: "config_delivery_cooldown_seconds",
@@ -400,6 +476,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Post-ping cooldown",
         description: "Minimum quiet window after a ping before another may fire for the same worker (also the window a just-active session is left alone).",
         widget: Some(SettingWidget::IntDuration),
+        constraints: Some(IntConstraints::seconds(Some("no cooldown (re-ping spacing comes from the backoff alone)"))),
     },
     SettingSpec {
         key: "config_delivery_wake_dormant",
@@ -410,6 +487,7 @@ pub static SETTINGS_SCHEMA: &[SettingSpec] = &[
         title: "Wake dormant sessions",
         description: "When on, a fallback ping may wake a dormant (stopped-but-revivable) session. When off (default), dormant sessions are left asleep — only idle sessions are pinged.",
         widget: Some(SettingWidget::Switch),
+        constraints: None,
     },
 ];
 
@@ -506,6 +584,147 @@ mod tests {
                 s.key
             );
         }
+    }
+
+    #[test]
+    fn duration_and_count_widgets_carry_constraints_and_nothing_else_does() {
+        for s in SETTINGS_SCHEMA {
+            let wants = matches!(
+                s.widget,
+                Some(SettingWidget::IntDuration) | Some(SettingWidget::IntCount)
+            );
+            assert_eq!(
+                s.constraints.is_some(),
+                wants,
+                "{}: constraints must be present exactly for int_duration/int_count",
+                s.key
+            );
+            let Some(c) = s.constraints else { continue };
+            let expected_unit = if s.widget == Some(SettingWidget::IntCount) {
+                SettingUnit::Count
+            } else {
+                SettingUnit::Seconds
+            };
+            assert_eq!(c.unit, expected_unit, "{}: wrong unit", s.key);
+            assert_eq!(s.r#type, SettingType::Int, "{}: not an int", s.key);
+            assert!(c.min >= 0, "{}: negative min", s.key);
+            if let Some(max) = c.max {
+                assert!(max >= c.min, "{}: max < min", s.key);
+            }
+            // A zero hint only makes sense when zero is a legal value.
+            if c.min > 0 {
+                assert!(c.zero_means.is_none(), "{}: hint for illegal zero", s.key);
+            }
+            let SettingDefault::Int(d) = s.default else {
+                panic!("{}: int setting with a non-int default", s.key);
+            };
+            assert!(
+                d >= c.min && c.max.is_none_or(|m| d <= m),
+                "{}: default {d} outside its own range",
+                s.key
+            );
+        }
+    }
+
+    /// The audited default and meaning-of-zero of every setting rendered
+    /// with a number-plus-unit widget. Each `zero_means` is derived from
+    /// the code that reads the setting:
+    /// - idle stop: `event_feed::idle_stop_seconds_remaining` (`<= 0` => None)
+    /// - idle reminder: `agent_communication_tools` (`interval > 0` guard)
+    /// - schedule floor/cap: `scheduled_directive_tools` (`interval < floor`,
+    ///   `active >= cap`)
+    /// - delivery: `delivery_policy::required_gap`
+    ///   (`max(min(initial * 2^n, max), cooldown)`)
+    #[test]
+    fn audited_default_and_zero_meaning_per_setting() {
+        let expected: &[(&str, SettingWidget, i64, &str)] = &[
+            (
+                "config_event_idle_stop_seconds",
+                SettingWidget::IntDuration,
+                604_800,
+                "never stop",
+            ),
+            (
+                "config_idle_reminder_interval_seconds",
+                SettingWidget::IntDuration,
+                3600,
+                "reminders off",
+            ),
+            (
+                "config_min_schedule_interval_seconds",
+                SettingWidget::IntDuration,
+                60,
+                "no minimum",
+            ),
+            (
+                "config_max_schedules_per_agent",
+                SettingWidget::IntCount,
+                10,
+                "no schedules allowed",
+            ),
+            (
+                "config_delivery_backoff_initial_seconds",
+                SettingWidget::IntDuration,
+                30,
+                "no backoff",
+            ),
+            (
+                "config_delivery_backoff_max_seconds",
+                SettingWidget::IntDuration,
+                3600,
+                "no backoff",
+            ),
+            (
+                "config_delivery_cooldown_seconds",
+                SettingWidget::IntDuration,
+                60,
+                "no cooldown",
+            ),
+        ];
+        let with_constraints: Vec<_> = SETTINGS_SCHEMA
+            .iter()
+            .filter(|s| s.constraints.is_some())
+            .map(|s| s.key)
+            .collect();
+        assert_eq!(
+            with_constraints.len(),
+            expected.len(),
+            "a setting gained/lost a duration/count widget: update this audit ({with_constraints:?})"
+        );
+        for (key, widget, default, hint_prefix) in expected {
+            let s = spec_for(key).unwrap();
+            assert_eq!(s.widget, Some(*widget), "{key}");
+            assert_eq!(s.default, SettingDefault::Int(*default), "{key}");
+            let c = s.constraints.unwrap();
+            assert_eq!(c.min, 0, "{key}: zero is accepted by every reader");
+            assert!(
+                c.zero_means.unwrap().starts_with(hint_prefix),
+                "{key}: zero hint {:?} should start with {hint_prefix:?}",
+                c.zero_means
+            );
+        }
+    }
+
+    #[test]
+    fn constraints_serialize_to_the_wire_shape_the_dashboard_reads() {
+        let c = spec_for("config_delivery_backoff_initial_seconds")
+            .unwrap()
+            .constraints
+            .unwrap();
+        let json = serde_json::to_value(c).unwrap();
+        assert_eq!(json["unit"], "seconds");
+        assert_eq!(json["min"], 0);
+        assert_eq!(json["max"], MAX_DURATION_SECONDS);
+        assert!(json["zero_means"].is_string());
+        let count = serde_json::to_value(
+            spec_for("config_max_schedules_per_agent")
+                .unwrap()
+                .constraints
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(count["unit"], "count");
+        assert!(count["max"].is_null());
     }
 
     #[test]

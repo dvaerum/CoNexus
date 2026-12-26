@@ -70,6 +70,7 @@ export {
 export { type Schedule } from './schedules'
 
 export {
+  type IntConstraints,
   type ProjectSetting,
   type SettingsSchemaEntry,
   type SettingsSchemaResponse,
