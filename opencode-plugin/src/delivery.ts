@@ -71,6 +71,14 @@ export async function postStatus(p: StatusPost): Promise<{ ok: boolean; httpStat
   }
 }
 
+/** What the stream looks like to the user: `stalled` and `reconnecting` stay until bytes arrive again. */
+export type StreamState = "connecting" | "connected" | "stalled" | "reconnecting"
+
+/** CoNexus sends a ping this often on an otherwise quiet stream (ADR-0021). */
+export const PING_MS = 15_000
+/** Three missed pings: an open stream that delivered no bytes for this long is not working. */
+export const STALL_MS = 3 * PING_MS
+
 export type StreamOptions = {
   endpoint: string
   token: string
@@ -78,6 +86,8 @@ export type StreamOptions = {
   onFrame: (frame: any) => void
   onError?: (message: string) => void
   onOpen?: () => void
+  onState?: (state: StreamState) => void
+  stallMs?: number
   minDelayMs?: number
   maxDelayMs?: number
 }
@@ -92,17 +102,37 @@ const sleep = (ms: number, signal: AbortSignal) =>
 /**
  * Hold the delivery stream open until `signal` aborts, reconnecting with
  * exponential backoff (reset after a stream that delivered at least one byte).
- * A dropped stream is not an end of the session (ADR-0021).
+ * A dropped stream is not an end of the session (ADR-0021). A stream that is
+ * open, or still waiting for its response headers, but delivers no bytes for
+ * `stallMs` (not even the pings) is dropped and retried like any other failure.
  */
 export async function connectStream(o: StreamOptions): Promise<void> {
   const min = o.minDelayMs ?? 1000
   const max = o.maxDelayMs ?? 30_000
+  const stallMs = o.stallMs ?? STALL_MS
   let delay = min
+  let state: StreamState | undefined
+  const setState = (next: StreamState) => {
+    if (state === next) return
+    state = next
+    o.onState?.(next)
+  }
+  setState("connecting")
   while (!o.signal.aborted) {
+    const attempt = new AbortController()
+    const stop = () => attempt.abort()
+    o.signal.addEventListener("abort", stop, { once: true })
+    let stalled = false
+    let watchdog: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      clearTimeout(watchdog)
+      watchdog = setTimeout(() => ((stalled = true), attempt.abort()), stallMs)
+    }
     try {
+      arm() // also covers the wait for the response headers: a buffering proxy may hold those back too
       const res = await fetch(`${o.endpoint}/delivery/stream`, {
         headers: { authorization: `Bearer ${o.token}`, accept: "text/event-stream" },
-        signal: o.signal,
+        signal: attempt.signal,
       })
       if (!res.ok || !res.body) {
         o.onError?.(`delivery stream answered HTTP ${res.status}`)
@@ -113,9 +143,11 @@ export async function connectStream(o: StreamOptions): Promise<void> {
         const decoder = new TextDecoder()
         let gotBytes = false
         for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+          arm()
           if (!gotBytes) {
             gotBytes = true
             delay = min
+            setState("connected")
           }
           for (const data of parser.push(decoder.decode(chunk, { stream: true }))) {
             try {
@@ -128,9 +160,22 @@ export async function connectStream(o: StreamOptions): Promise<void> {
       }
     } catch (e) {
       if (o.signal.aborted) return
-      o.onError?.(`delivery stream error: ${(e as Error).message}`)
+      if (stalled) {
+        setState("stalled")
+        o.onError?.(
+          `delivery stream delivered no bytes for ${Math.round(stallMs / 1000)} s although CoNexus pings every ${PING_MS / 1000} s: ` +
+            "the connection is stalled, most likely a proxy in front of CoNexus buffering the event stream " +
+            "(nginx: proxy_buffering off and X-Accel-Buffering: no); reconnecting",
+        )
+      } else {
+        o.onError?.(`delivery stream error: ${(e as Error).message}`)
+      }
+    } finally {
+      clearTimeout(watchdog)
+      o.signal.removeEventListener("abort", stop)
     }
     if (o.signal.aborted) return
+    if (!stalled) setState("reconnecting")
     await sleep(delay, o.signal)
     delay = Math.min(delay * 2, max)
   }

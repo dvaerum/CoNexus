@@ -13,14 +13,15 @@ type FakeConexus = {
   push(token: string, frame: object): void
   close(): Promise<void>
 }
-async function fakeConexus(): Promise<FakeConexus> {
+async function fakeConexus(silent = false): Promise<FakeConexus> {
   const statuses: FakeConexus["statuses"] = []
   const streams: FakeConexus["streams"] = []
   const server = http.createServer((req, res) => {
     const token = (req.headers.authorization ?? "").replace("Bearer ", "")
     if (req.url === "/conexus/api/proj/delivery/stream") {
       res.writeHead(200, { "content-type": "text/event-stream" })
-      res.write(": hello\n\n")
+      if (!silent) res.write(": hello\n\n")
+      else res.flushHeaders()
       const s = { token, res, closed: false }
       streams.push(s)
       res.on("close", () => (s.closed = true))
@@ -65,8 +66,8 @@ const until = async (cond: () => boolean, ms = 3000) => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 type Harness = { m: Manager; fc: FakeConexus; saved: Store[]; delivered: Array<{ sessionID: string; text: string }>; logs: string[]; live: Set<string> }
-async function harness(opts: { initial?: Store; live?: string[]; ttl?: number } = {}): Promise<Harness> {
-  const fc = await fakeConexus()
+async function harness(opts: { initial?: Store; live?: string[]; ttl?: number; silent?: boolean; stallMs?: number } = {}): Promise<Harness> {
+  const fc = await fakeConexus(opts.silent)
   const saved: Store[] = []
   const delivered: Harness["delivered"] = []
   const logs: string[] = []
@@ -78,7 +79,7 @@ async function harness(opts: { initial?: Store; live?: string[]; ttl?: number } 
     deliver: async (sessionID, text) => void delivered.push({ sessionID, text }),
     log: (_l, msg) => void logs.push(msg),
   }
-  const m = new Manager(ports, { heartbeatMs: 40, attachedTtlMs: opts.ttl ?? 120, minDelayMs: 5, maxDelayMs: 20 })
+  const m = new Manager(ports, { heartbeatMs: 40, attachedTtlMs: opts.ttl ?? 120, minDelayMs: 5, maxDelayMs: 20, stallMs: opts.stallMs })
   return { m, fc, saved, delivered, logs, live }
 }
 const D = "/work/foo"
@@ -423,3 +424,26 @@ test("anySessionConfig returns one session-scope connection to list tools with, 
   await h.fc.close()
 })
 
+
+// ── stream health ─────────────────────────────────────────────────────
+test("streamState is connected once the stream delivers bytes, and undefined for a session without a connection", async () => {
+  const h = await harness()
+  await h.m.start()
+  await h.m.connect({ dir: D, sessionID: "S1", scope: "directory", mcpUrl: h.fc.mcpUrl, token: "t1", wakeUnattached: false })
+  await until(() => h.m.streamState(D, "S1") === "connected")
+  assert.equal(h.m.streamState(D, "S2"), undefined) // held by another session: not its connection
+  assert.equal(h.m.streamState("/work/other", "S1"), undefined)
+  await h.m.stop()
+  await h.fc.close()
+})
+
+test("a stream that connects but never delivers a byte is reported stalled and logged with the likely cause", async () => {
+  const h = await harness({ silent: true, stallMs: 60 })
+  await h.m.start()
+  await h.m.connect({ dir: D, sessionID: "S1", scope: "session", mcpUrl: h.fc.mcpUrl, token: "t1", wakeUnattached: false })
+  await until(() => h.m.streamState(D, "S1") === "stalled")
+  await until(() => h.fc.streams.length >= 2) // and it reconnects
+  assert.equal(h.logs.some((l) => /no bytes/.test(l) && /proxy_buffering off/.test(l)), true)
+  await h.m.stop()
+  await h.fc.close()
+})

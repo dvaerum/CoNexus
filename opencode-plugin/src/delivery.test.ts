@@ -230,3 +230,140 @@ test("connectStream stops when the signal aborts and its promise settles", async
     },
   )
 })
+
+// ── stall detection ───────────────────────────────────────────────────
+test("connectStream treats an open stream that delivers no bytes as stalled: reports the cause and reconnects", async () => {
+  let connections = 0
+  await withServer(
+    (_q, res) => {
+      connections++
+      res.writeHead(200, { "content-type": "text/event-stream" }) // headers, then silence: no ping either
+      res.flushHeaders()
+    },
+    async (base) => {
+      const errors: string[] = []
+      const states: string[] = []
+      const ac = new AbortController()
+      void connectStream({
+        endpoint: base, token: "t", signal: ac.signal, onFrame: () => {},
+        onError: (e) => errors.push(e), onState: (s) => states.push(s),
+        stallMs: 60, minDelayMs: 5, maxDelayMs: 20,
+      })
+      await until(() => connections >= 2)
+      ac.abort()
+      assert.match(errors[0]!, /no bytes/)
+      assert.match(errors[0]!, /proxy_buffering off/)
+      assert.match(errors[0]!, /X-Accel-Buffering/)
+      assert.equal(states.includes("stalled"), true)
+    },
+  )
+})
+
+test("connectStream also catches a stall before any response headers (a proxy that buffers everything)", async () => {
+  let connections = 0
+  await withServer(
+    () => void connections++, // never answers
+    async (base) => {
+      const errors: string[] = []
+      const ac = new AbortController()
+      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, onError: (e) => errors.push(e), stallMs: 60, minDelayMs: 5, maxDelayMs: 20 })
+      await until(() => connections >= 2)
+      ac.abort()
+      assert.match(errors[0]!, /no bytes/)
+    },
+  )
+})
+
+test("a stream that keeps delivering pings is never stalled", async () => {
+  await withServer(
+    (_q, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      const t = setInterval(() => res.write(":\n\n"), 20)
+      res.on("close", () => clearInterval(t))
+    },
+    async (base) => {
+      const errors: string[] = []
+      const states: string[] = []
+      const ac = new AbortController()
+      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, onError: (e) => errors.push(e), onState: (s) => states.push(s), stallMs: 80, minDelayMs: 5, maxDelayMs: 20 })
+      await new Promise((r) => setTimeout(r, 400))
+      ac.abort()
+      assert.deepEqual(errors, [])
+      assert.deepEqual(states, ["connecting", "connected"])
+    },
+  )
+})
+
+test("connectStream reports reconnecting after an error status, and connected again once bytes arrive", async () => {
+  let n = 0
+  await withServer(
+    (_q, res) => {
+      if (++n < 2) {
+        res.writeHead(502)
+        return void res.end()
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      res.write(": hello\n\n")
+    },
+    async (base) => {
+      const states: string[] = []
+      const ac = new AbortController()
+      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, onState: (s) => states.push(s), stallMs: 500, minDelayMs: 5, maxDelayMs: 20 })
+      await until(() => states.at(-1) === "connected")
+      ac.abort()
+      assert.deepEqual(states, ["connecting", "reconnecting", "connected"])
+    },
+  )
+})
+
+test("after a stall the state stays stalled until bytes arrive again", async () => {
+  let n = 0
+  await withServer(
+    (_q, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      if (++n >= 3) res.write(": hello\n\n")
+    },
+    async (base) => {
+      const states: string[] = []
+      const ac = new AbortController()
+      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, onState: (s) => states.push(s), stallMs: 50, minDelayMs: 5, maxDelayMs: 20 })
+      await until(() => states.at(-1) === "connected")
+      ac.abort()
+      assert.deepEqual(states, ["connecting", "stalled", "connected"])
+    },
+  )
+})
+
+test("aborting while waiting on a stalled stream ends connectStream without a stall report", async () => {
+  await withServer(
+    () => {},
+    async (base) => {
+      const errors: string[] = []
+      const ac = new AbortController()
+      const p = connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, onError: (e) => errors.push(e), stallMs: 5000, minDelayMs: 5 })
+      await new Promise((r) => setTimeout(r, 30))
+      ac.abort()
+      await p
+      assert.deepEqual(errors, [])
+    },
+  )
+})
+
+test("a failure after a stall is reported as reconnecting, not as stalled", async () => {
+  let n = 0
+  await withServer(
+    (_q, res) => {
+      if (++n === 1) return void res.flushHeaders() // stalls
+      res.writeHead(502)
+      res.end()
+    },
+    async (base) => {
+      const states: string[] = []
+      const ac = new AbortController()
+      void connectStream({ endpoint: base, token: "t", signal: ac.signal, onFrame: () => {}, onState: (s) => states.push(s), stallMs: 50, minDelayMs: 5, maxDelayMs: 20 })
+      await until(() => states.includes("reconnecting"))
+      ac.abort()
+      assert.deepEqual(states.slice(0, 3), ["connecting", "stalled", "reconnecting"])
+    },
+  )
+})

@@ -41,6 +41,22 @@ In the **TUI**, open a session and run `/conexus-connect`.
   no encrypted store). It is typed in the TUI only and never enters a session
   transcript.
 
+- **Stream health**: the sidebar block gets a `stream:` line while the delivery
+  stream is not delivering: `connecting` or `reconnecting`, or `stalled` when an
+  open stream carried no bytes for 45 s (three of CoNexus's 15 s pings). A stall is
+  almost always a proxy buffering the event stream (nginx needs `proxy_buffering
+  off`, or `X-Accel-Buffering: no` from the upstream); the plugin drops the
+  connection and retries with backoff. The warning is written with `console.warn`
+  as `[conexus] …`; a Promise plugin has no OpenCode logger, so it shows only
+  where the server's stderr is visible (`opencode --standalone --print-logs`),
+  not in `opencode.log` of the background service.
+
+OpenCode runs one plugin instance per folder, and an RPC call with no folder
+goes to the instance of the server's working directory. The TUI therefore
+addresses every call to the session's own folder; a connection made from a TUI
+that predates this lives in the server's default instance, so after updating,
+restart the TUIs and connect again.
+
 In the web and desktop clients `/conexus-connect` only tells you to connect from
 the TUI (plugin-created forms are not shown live there, upstream
 anomalyco/opencode#59759). Everything after connecting works in every client.
@@ -65,4 +81,6 @@ package and runs the same tests under the flake's Node.
 | `manager.ts` | connection runtime over injected ports |
 | `mcp.ts` | minimal MCP client for the session-scope proxy tools |
 | `wizard.ts`, `handoff.ts` | the `/conexus-connect` dialogs and the TUI hand-off (pure) |
+| `sidebar.ts` | the sidebar status text (pure) |
+| `location.ts` | the folder an RPC call is addressed to (pure) |
 | `index.ts`, `tui.ts`, `rpc.ts` | OpenCode server part, TUI part and their RPC contract |

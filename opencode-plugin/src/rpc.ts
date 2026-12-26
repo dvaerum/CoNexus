@@ -19,7 +19,8 @@ export const Conexus = Rpc.define({
   methods: {
     state: {
       input: obj(where),
-      output: obj({ view: str, endpoint: str, wakeUnattached: bool }, ["view"]),
+      // `stream` (delivery stream health) is optional: a TUI from before it ignores it.
+      output: obj({ view: str, endpoint: str, wakeUnattached: bool, stream: str }, ["view"]),
     },
     connect: {
       input: obj({ ...where, scope: str, mcpUrl: str, token: str, wakeUnattached: bool }),

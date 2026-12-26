@@ -3,7 +3,7 @@
 // connections when sessions go away. All OpenCode access goes through `Ports`,
 // so this is tested against a real fake CoNexus server with no OpenCode.
 import { deriveEndpoints } from "./endpoints.ts"
-import { acceptFrame, connectStream, postStatus } from "./delivery.ts"
+import { acceptFrame, connectStream, postStatus, type StreamState } from "./delivery.ts"
 import {
   canUseTools,
   claimFree,
@@ -38,6 +38,8 @@ export type Options = {
   attachedTtlMs: number
   minDelayMs?: number
   maxDelayMs?: number
+  /** Silence on an open stream for this long counts as a stall (delivery.ts has the default). */
+  stallMs?: number
 }
 
 export type Result = { ok: true } | { ok: false; error: string }
@@ -59,6 +61,7 @@ type Conn = {
   abort: AbortController
   working: boolean
   attachedAt: number
+  health: StreamState
   timer: ReturnType<typeof setInterval>
   stream: Promise<void>
 }
@@ -118,6 +121,11 @@ export class Manager {
     return canUseTools(this.store, dir, sessionID)
   }
 
+  /** Health of the delivery stream of the connection this session sees; undefined when it has none. */
+  streamState(dir: string, sessionID: string): StreamState | undefined {
+    return this.connOf(dir, sessionID)?.health
+  }
+
   async connect(i: ConnectInput): Promise<Result> {
     const token = i.token.trim()
     if (!token) return fail("A token is required.")
@@ -169,8 +177,7 @@ export class Manager {
 
   /** Post the status now and report what CoNexus answered, for the "Test connection" menu item. */
   async test(i: { dir: string; sessionID: string }): Promise<{ ok: boolean; detail: string }> {
-    const view = viewOf(this.store, i.dir, i.sessionID)
-    const c = this.conns.get(view === "session" ? `session:${i.sessionID}` : view === "owner" ? `dir:${i.dir}` : "")
+    const c = this.connOf(i.dir, i.sessionID)
     if (!c) return { ok: false, detail: "This session is not connected to CoNexus." }
     const r = await postStatus({
       endpoint: c.api,
@@ -234,6 +241,11 @@ export class Manager {
   }
 
   // ── internals ───────────────────────────────────────────────────────
+  private connOf(dir: string, sessionID: string): Conn | undefined {
+    const view = viewOf(this.store, dir, sessionID)
+    return this.conns.get(view === "session" ? `session:${sessionID}` : view === "owner" ? `dir:${dir}` : "")
+  }
+
   private async persist(): Promise<void> {
     await this.ports.save(this.store)
     await this.sync()
@@ -286,6 +298,7 @@ export class Manager {
       abort,
       working: false,
       attachedAt: 0,
+      health: "connecting",
       timer: setInterval(() => void this.post(c), this.opts.heartbeatMs),
       stream: Promise.resolve(),
     }
@@ -298,8 +311,10 @@ export class Manager {
       signal: abort.signal,
       minDelayMs: this.opts.minDelayMs,
       maxDelayMs: this.opts.maxDelayMs,
+      stallMs: this.opts.stallMs,
+      onState: (health) => (c.health = health),
       onOpen: () => void this.post(c),
-      onError: (m) => this.ports.log("warn", m),
+      onError: (m) => this.ports.log("warn", `${api}: ${m}`),
       onFrame: (f) => this.onFrame(c, f),
     })
   }

@@ -168,7 +168,8 @@ export default Plugin.define({
       const view = manager.viewOf(i.dir, i.sessionID)
       const s = manager.snapshot()
       const config = view === "session" ? s.sessions[i.sessionID]?.config : s.dirs[i.dir]?.config
-      return { view, ...(config ? { endpoint: config.endpoint, wakeUnattached: config.wakeUnattached } : {}) }
+      const stream = manager.streamState(i.dir, i.sessionID)
+      return { view, ...(config ? { endpoint: config.endpoint, wakeUnattached: config.wakeUnattached } : {}), ...(stream ? { stream } : {}) }
     }
     const changed = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
       const r = await fn(...a)
@@ -177,7 +178,6 @@ export default Plugin.define({
     }
 
     await manager.start()
-    await afterChange()
 
     const registration: any = await ctx.rpc.register(Conexus, {
       state: async (i: any) => stateOf(i),
@@ -191,6 +191,10 @@ export default Plugin.define({
       connectHandled: async (i: any) => (handoff.handled(i.sessionID), {}),
     } as never)
     rpcEvents = registration.events
+
+    // Talks to CoNexus (MCP handshake, tool list): kept off the setup path, because until the RPC is registered every
+    // TUI call answers HTTP 400 "RPC is unavailable", and a slow or unreachable CoNexus would hold that open.
+    void afterChange().catch((e) => log("warn", `initial MCP and tool refresh failed: ${(e as Error).message}`))
 
     return () => {
       abort.abort()
