@@ -124,6 +124,33 @@ pub fn external_path(
     )
 }
 
+/// Client-facing `path[?query]` for a request, from the path as the
+/// router received it. A proxy that strips its mount prefix before
+/// forwarding (`X-Forwarded-Prefix: /conexus`, router sees `/app/x/`)
+/// and a front door that forwards the path as-is (router sees
+/// `/conexus/app/x/`) both resolve to the same browser-facing
+/// `/conexus/app/x/`: the internal `/conexus` namespace is dropped
+/// first so the external prefix is applied exactly once. Use this for
+/// any URL handed back to the browser (a login `?next=` deep link);
+/// the raw path is the proxy-to-router hop, not what the browser sees.
+pub fn external_request_target(
+    path: &str,
+    query: Option<&str>,
+    is_trusted: bool,
+    forwarded_prefix: Option<&str>,
+) -> String {
+    let suffix = if arrived_under_mount(path) {
+        &path[CONEXUS_MOUNT.len()..]
+    } else {
+        path
+    };
+    let target = external_path(path, is_trusted, forwarded_prefix, suffix);
+    match query {
+        Some(q) if !q.is_empty() => format!("{target}?{q}"),
+        _ => target,
+    }
+}
+
 /// Absolute client-facing URL: origin + external prefix + suffix.
 /// No real call site yet -- every current consumer only needs the
 /// path (`external_path`) or origin (`external_origin`) separately,
@@ -216,6 +243,54 @@ mod tests {
                 Some("real.test")
             ),
             "https://real.test"
+        );
+    }
+
+    #[test]
+    fn external_request_target_applies_the_forwarded_prefix_to_a_stripped_path() {
+        assert_eq!(
+            external_request_target("/", None, true, Some("/conexus")),
+            "/conexus/"
+        );
+        assert_eq!(
+            external_request_target("/app/p/", Some("page=memories"), true, Some("/conexus/")),
+            "/conexus/app/p/?page=memories"
+        );
+    }
+
+    #[test]
+    fn external_request_target_does_not_double_the_mount_for_a_path_already_under_it() {
+        assert_eq!(
+            external_request_target("/conexus/app/p/", Some("a=b"), false, None),
+            "/conexus/app/p/?a=b"
+        );
+        assert_eq!(
+            external_request_target("/conexus/app/p/", None, true, Some("/conexus")),
+            "/conexus/app/p/"
+        );
+        assert_eq!(
+            external_request_target("/conexus", None, false, None),
+            "/conexus/"
+        );
+    }
+
+    #[test]
+    fn external_request_target_is_the_raw_path_for_a_root_mounted_request() {
+        assert_eq!(
+            external_request_target("/app/p/", None, false, None),
+            "/app/p/"
+        );
+        assert_eq!(
+            external_request_target("/app/p/", Some(""), true, Some("")),
+            "/app/p/"
+        );
+    }
+
+    #[test]
+    fn external_request_target_ignores_a_forwarded_prefix_from_an_untrusted_peer() {
+        assert_eq!(
+            external_request_target("/app/p/", None, false, Some("/evil")),
+            "/app/p/"
         );
     }
 

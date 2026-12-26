@@ -220,11 +220,6 @@ pub async fn session_gate_layer(
     let is_trusted = is_request_trusted(&state, &peer);
     let raw_path = req.uri().path().to_string();
     let path = mount::canonical_path(&raw_path);
-    let raw_path_qs = req
-        .uri()
-        .path_and_query()
-        .map(|pq| pq.as_str().to_string())
-        .unwrap_or_else(|| req.uri().path().to_string());
     let method = req.method().as_str().to_uppercase();
     let accept_header = header_str(&req, "accept").map(str::to_string);
     let cookie_header = header_str(&req, "cookie").map(str::to_string);
@@ -243,6 +238,16 @@ pub async fn session_gate_layer(
     // real user landing on the bare domain.
     let login_url =
         mount::external_path(&raw_path, is_trusted, forwarded_prefix.as_deref(), "/login");
+    // The login `?next=` deep link is handed to the browser, so it needs
+    // the external prefix too -- the raw path is what the proxy forwarded
+    // (prefix already stripped), and an unprefixed `next=/` landed the
+    // browser on the host root after login.
+    let external_path_qs = mount::external_request_target(
+        &raw_path,
+        req.uri().query(),
+        is_trusted,
+        forwarded_prefix.as_deref(),
+    );
 
     // Port of `_try_proxy_header_identity`'s own `sso.get_sso_config()`
     // call -- resolved once per request, matching Python exactly. A
@@ -263,7 +268,7 @@ pub async fn session_gate_layer(
         let mut conn = state.conn.lock().await;
         let gate_req = GateRequest {
             path: &path,
-            raw_path_qs: &raw_path_qs,
+            external_path_qs: &external_path_qs,
             method: &method,
             accept_header: accept_header.as_deref(),
             cookie_header: cookie_header.as_deref(),
@@ -545,6 +550,78 @@ mod tests {
                 location.starts_with("/login?next="),
                 "expected a root-scoped login redirect, got {location:?}"
             );
+        }
+
+        async fn gated_login_location(uri: &str, forwarded_prefix: Option<&str>) -> String {
+            let (_dir, state) = test_router_state().await;
+            let protected = Router::new()
+                .fallback(get(|| async { "should never run" }))
+                .layer(axum::middleware::from_fn_with_state(
+                    Arc::clone(&state),
+                    session_gate_layer,
+                ))
+                .with_state(state);
+            let mut builder = HttpRequest::builder()
+                .method("GET")
+                .uri(uri)
+                .header(axum::http::header::ACCEPT, "text/html");
+            if let Some(prefix) = forwarded_prefix {
+                builder = builder.header("x-forwarded-prefix", prefix);
+            }
+            let mut req = builder.body(Body::empty()).unwrap();
+            req.extensions_mut()
+                .insert(ConnectInfo("127.0.0.1:9999".parse::<SocketAddr>().unwrap()));
+            let resp = protected.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{resp:?}");
+            resp.headers()
+                .get(axum::http::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap()
+                .to_string()
+        }
+
+        /// Regression for the post-login landing on the host root: a
+        /// reverse proxy mounts the router under `/conexus/` and strips
+        /// that prefix before forwarding (`X-Forwarded-Prefix:
+        /// /conexus`), so the router sees `/`. The login redirect's
+        /// `?next=` deep link used the stripped path verbatim, so a
+        /// successful login bounced the browser to the host's own `/`
+        /// instead of back under the mount. `next` is a browser-facing
+        /// URL and must carry the external prefix, like `login_url` does.
+        #[tokio::test]
+        async fn login_redirect_next_carries_the_forwarded_prefix_for_a_stripped_proxy_mount() {
+            let location = gated_login_location("/", Some("/conexus")).await;
+            assert_eq!(location, "/conexus/login?next=/conexus/");
+        }
+
+        #[tokio::test]
+        async fn login_redirect_next_prefixes_a_stripped_deep_link_and_keeps_its_query() {
+            let location =
+                gated_login_location("/app/proj-a/?page=memories", Some("/conexus")).await;
+            assert_eq!(
+                location,
+                "/conexus/login?next=/conexus/app/proj-a/%3Fpage%3Dmemories"
+            );
+        }
+
+        /// A request that already arrived under `/conexus/` (no
+        /// prefix-stripping proxy, e.g. the tailnet front door) must not
+        /// get the prefix doubled.
+        #[tokio::test]
+        async fn login_redirect_next_does_not_double_the_prefix_for_a_request_already_under_the_mount(
+        ) {
+            let location = gated_login_location("/conexus/app/proj-a/", None).await;
+            assert_eq!(location, "/conexus/login?next=/conexus/app/proj-a/");
+            let location = gated_login_location("/conexus/app/proj-a/", Some("/conexus")).await;
+            assert_eq!(location, "/conexus/login?next=/conexus/app/proj-a/");
+        }
+
+        /// A proxy mounting the router at a custom prefix (not
+        /// `/conexus`) gets that prefix on both `login_url` and `next`.
+        #[tokio::test]
+        async fn login_redirect_next_honours_a_custom_forwarded_prefix() {
+            let location = gated_login_location("/app/", Some("/tools/cx")).await;
+            assert_eq!(location, "/tools/cx/login?next=/tools/cx/app/");
         }
     }
 }
