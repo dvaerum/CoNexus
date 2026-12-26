@@ -4,6 +4,7 @@ import http from "node:http"
 import type { AddressInfo } from "node:net"
 import { Manager, type Ports } from "./manager.ts"
 import { emptyStore, type Store } from "./state.ts"
+import type { Fields, Level } from "./log.ts"
 
 // ── a real fake CoNexus: SSE stream down, status POST up ──────────────
 type FakeConexus = {
@@ -65,19 +66,20 @@ const until = async (cond: () => boolean, ms = 3000) => {
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-type Harness = { m: Manager; fc: FakeConexus; saved: Store[]; delivered: Array<{ sessionID: string; text: string }>; logs: string[]; live: Set<string> }
+type LogLine = { level: Level; message: string; fields: Fields }
+type Harness = { m: Manager; fc: FakeConexus; saved: Store[]; delivered: Array<{ sessionID: string; text: string }>; logs: LogLine[]; live: Set<string> }
 async function harness(opts: { initial?: Store; live?: string[]; ttl?: number; silent?: boolean; stallMs?: number } = {}): Promise<Harness> {
   const fc = await fakeConexus(opts.silent)
   const saved: Store[] = []
   const delivered: Harness["delivered"] = []
-  const logs: string[] = []
+  const logs: LogLine[] = []
   const live = new Set(opts.live ?? ["S1", "S2", "S3"])
   const ports: Ports = {
     load: async () => opts.initial ?? emptyStore(),
     save: async (s) => void saved.push(s),
     existing: async (ids) => new Set([...ids].filter((i) => live.has(i))),
     deliver: async (sessionID, text) => void delivered.push({ sessionID, text }),
-    log: (_l, msg) => void logs.push(msg),
+    log: (level, message, fields) => void logs.push({ level, message, fields }),
   }
   const m = new Manager(ports, { heartbeatMs: 40, attachedTtlMs: opts.ttl ?? 120, minDelayMs: 5, maxDelayMs: 20, stallMs: opts.stallMs })
   return { m, fc, saved, delivered, logs, live }
@@ -123,7 +125,7 @@ test("an idle unattached session with wakeUnattached off drops the frame and re-
   await until(() => h.fc.statuses.length > before)
   await sleep(30)
   assert.equal(h.delivered.length, 0)
-  assert.equal(h.logs.some((l) => /dropped a frame/i.test(l)), true)
+  assert.equal(h.logs.some((l) => /dropped a frame/i.test(l.message)), true)
   await h.m.stop()
   await h.fc.close()
 })
@@ -443,7 +445,114 @@ test("a stream that connects but never delivers a byte is reported stalled and l
   await h.m.connect({ dir: D, sessionID: "S1", scope: "session", mcpUrl: h.fc.mcpUrl, token: "t1", wakeUnattached: false })
   await until(() => h.m.streamState(D, "S1") === "stalled")
   await until(() => h.fc.streams.length >= 2) // and it reconnects
-  assert.equal(h.logs.some((l) => /no bytes/.test(l) && /proxy_buffering off/.test(l)), true)
+  const stalled = h.logs.find((l) => l.message === "delivery stream stalled")
+  assert.equal(stalled?.level, "warn")
+  assert.match(String(stalled?.fields.hint), /proxy_buffering off/)
+  assert.equal(stalled?.fields.connection, "session:S1")
   await h.m.stop()
   await h.fc.close()
+})
+
+// ── diagnostics: what reaches the log, and what must never ────────────
+const SECRET = "fake-token-aaaa-aaaa"
+const BODY = "MESSAGE-BODY-do-not-log"
+const rendered = (logs: LogLine[]) => logs.map((l) => `${l.level} ${l.message} ${JSON.stringify(l.fields)}`)
+const noLeak = (logs: LogLine[]) => {
+  for (const line of rendered(logs)) {
+    assert.equal(line.includes(SECRET), false, `a log line carries the token: ${line}`)
+    assert.equal(line.includes(BODY), false, `a log line carries a message body: ${line}`)
+  }
+}
+
+test("a healthy connection logs its lifecycle with structured fields and never the token or a message body", async () => {
+  const h = await harness()
+  await h.m.start()
+  await h.m.connect({ dir: D, sessionID: "S1", scope: "directory", mcpUrl: h.fc.mcpUrl, token: SECRET, wakeUnattached: true })
+  await until(() => h.m.streamState(D, "S1") === "connected")
+  h.fc.push(SECRET, frame(BODY))
+  await until(() => h.delivered.length === 1)
+  h.fc.streams[0]!.res.write(`data: {broken ${BODY}\n\n`) // a JSON parse error quotes the payload
+  await until(() => h.logs.some((l) => l.message === "dropped a frame that is not valid JSON"))
+  await h.m.disconnect({ dir: D, sessionID: "S1" })
+  await h.m.stop()
+  await h.fc.close()
+  const at = (message: string) => h.logs.find((l) => l.message === message)
+  assert.equal(at("connected")?.level, "info")
+  assert.equal(at("connected")?.fields.endpoint, h.fc.mcpUrl)
+  assert.equal(at("delivery connection opened")?.fields.connection, `dir:${D}`)
+  assert.equal(at("delivery stream connected")?.level, "info")
+  assert.equal(at("delivery stream connected")?.fields.connection, `dir:${D}`)
+  assert.equal(at("dropped a frame that is not valid JSON")?.level, "warn")
+  assert.equal(typeof at("dropped a frame that is not valid JSON")?.fields.bytes, "number")
+  assert.equal(at("disconnected")?.level, "info")
+  assert.equal(at("delivery connection closed")?.fields.reason, "disconnected")
+  noLeak(h.logs)
+})
+
+test("a CoNexus that answers 401 is logged as a rejected token, once per failure run, without the token", async () => {
+  const server = http.createServer((_q, res) => (res.writeHead(401), res.end()))
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+  const port = (server.address() as AddressInfo).port
+  const h = await harness()
+  await h.m.start()
+  await h.m.connect({ dir: D, sessionID: "S1", scope: "directory", mcpUrl: `http://127.0.0.1:${port}/conexus/mcp/proj`, token: SECRET, wakeUnattached: false })
+  await until(() => h.logs.filter((l) => l.message === "delivery stream rejected").length >= 2)
+  await until(() => h.logs.some((l) => l.message === "status post failed"))
+  await sleep(120) // several heartbeats (40 ms) while CoNexus keeps answering 401
+  const rejected = h.logs.find((l) => l.message === "delivery stream rejected")!
+  assert.equal(rejected.level, "warn")
+  assert.equal(rejected.fields.httpStatus, 401)
+  assert.match(String(rejected.fields.hint), /rejected the token/)
+  assert.equal(h.logs.filter((l) => l.message === "status post failed").length, 1, "repeated status failures are one line, not one per heartbeat")
+  assert.equal(h.logs.find((l) => l.message === "status post failed")?.fields.httpStatus, 401)
+  await h.m.stop()
+  await h.fc.close()
+  server.closeAllConnections()
+  await new Promise((r) => server.close(r))
+  noLeak(h.logs)
+})
+
+test("a refused connection logs the error code and the retry delay", async () => {
+  const closed = http.createServer()
+  await new Promise<void>((r) => closed.listen(0, "127.0.0.1", r))
+  const port = (closed.address() as AddressInfo).port
+  await new Promise((r) => closed.close(r)) // nothing listens on this port now
+  const h = await harness()
+  await h.m.start()
+  await h.m.connect({ dir: D, sessionID: "S1", scope: "directory", mcpUrl: `http://127.0.0.1:${port}/conexus/mcp/proj`, token: SECRET, wakeUnattached: false })
+  await until(() => h.logs.some((l) => l.message === "delivery stream failed"))
+  const failed = h.logs.find((l) => l.message === "delivery stream failed")!
+  assert.equal(failed.level, "warn")
+  assert.equal(failed.fields.error, "ECONNREFUSED")
+  assert.equal(typeof failed.fields.retryInMs, "number")
+  const post = h.logs.find((l) => l.message === "status post failed")!
+  assert.equal(post.fields.reason, "CoNexus is unreachable")
+  await h.m.stop()
+  await h.fc.close()
+  noLeak(h.logs)
+})
+
+test("a token inside an error that OpenCode reports is replaced before it reaches the log", async () => {
+  const h = await harness()
+  const lines: LogLine[] = []
+  const m = new Manager(
+    {
+      load: async () => emptyStore(),
+      save: async () => {},
+      existing: async (ids) => new Set(ids),
+      deliver: async () => Promise.reject(new Error(`rejected by the host (Bearer ${SECRET})`)),
+      log: (level, message, fields) => void lines.push({ level, message, fields }),
+    },
+    { heartbeatMs: 1000, attachedTtlMs: 100, minDelayMs: 5, maxDelayMs: 20 },
+  )
+  await m.start()
+  await m.connect({ dir: D, sessionID: "S1", scope: "directory", mcpUrl: h.fc.mcpUrl, token: SECRET, wakeUnattached: true })
+  await until(() => h.fc.streams.length === 1)
+  h.fc.push(SECRET, frame(BODY))
+  await until(() => lines.some((l) => l.message === "delivery to the session failed"))
+  await m.stop()
+  await h.m.stop()
+  await h.fc.close()
+  assert.match(String(lines.find((l) => l.message === "delivery to the session failed")?.fields.detail), /Bearer \[redacted\]/)
+  noLeak(lines)
 })

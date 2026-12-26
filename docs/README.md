@@ -34,6 +34,7 @@ and the alternatives weighed. Most recent decisions:
 - [ADR-0027](./adr/0027-cross-agent-task-visibility-default-on.md) — cross-agent task read/comment access defaults on, and why this widening is a scoped exception rather than a new disclosure-defaults posture.
 - [ADR-0032](./adr/0032-delivery-clients-opencode-claude-code.md) — delivery clients for OpenCode and Claude Code: claim model, Code Mode hide/block, TUI-only connect, `wakeUnattached`, server-rendered frame text.
 - [ADR-0033](./adr/0033-agent-presence.md) — agent presence: one derivation of "online" over `/mcp`, delivery and every future transport, with the reason shown and bounded staleness.
+- [ADR-0034](./adr/0034-opencode-plugin-diagnostics-in-opencode-log.md) — the OpenCode plugin is an Effect plugin so its diagnostics land in `opencode.log`; logger port and redaction rule.
 
 ### [`proposals/`](./proposals/) — parked future improvements
 

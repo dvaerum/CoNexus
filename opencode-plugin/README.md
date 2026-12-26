@@ -46,10 +46,7 @@ In the **TUI**, open a session and run `/conexus-connect`.
   open stream carried no bytes for 45 s (three of CoNexus's 15 s pings). A stall is
   almost always a proxy buffering the event stream (nginx needs `proxy_buffering
   off`, or `X-Accel-Buffering: no` from the upstream); the plugin drops the
-  connection and retries with backoff. The warning is written with `console.warn`
-  as `[conexus] …`; a Promise plugin has no OpenCode logger, so it shows only
-  where the server's stderr is visible (`opencode --standalone --print-logs`),
-  not in `opencode.log` of the background service.
+  connection and retries with backoff. The warning is also in the log (below).
 
 OpenCode runs one plugin instance per folder, and an RPC call with no folder
 goes to the instance of the server's working directory. The TUI therefore
@@ -60,6 +57,15 @@ restart the TUIs and connect again.
 In the web and desktop clients `/conexus-connect` only tells you to connect from
 the TUI (plugin-created forms are not shown live there, upstream
 anomalyco/opencode#59759). Everything after connecting works in every client.
+
+## Logs
+
+Diagnostics go to OpenCode's own log (`~/.local/share/opencode/log/opencode.log`, also stderr with
+`--print-logs`), as `plugin=conexus` lines with structured fields: connections opened and closed, the delivery stream
+connecting, rejected (`httpStatus`, `hint`), failing (`error`, `retryInMs`) or stalled, status posts failing once per
+run, blocked tool calls, dropped frames. INFO and above by default; `OPENCODE_LOG_LEVEL=debug` adds frame deliveries.
+Tokens and message text are never logged. Why this is an Effect plugin, and the logger rules:
+[ADR-0034](../docs/adr/0034-opencode-plugin-diagnostics-in-opencode-log.md).
 
 ## Development
 
@@ -78,9 +84,12 @@ package and runs the same tests under the flake's Node.
 | `block.ts` | per-view tool-call decision and the Code Mode catalog strip (pure) |
 | `delivery.ts` | SSE parser, reconnecting stream, status POST, drop rule |
 | `endpoints.ts` | MCP URL to delivery API base |
+| `log.ts` | logger port and the redaction rule (pure) |
 | `manager.ts` | connection runtime over injected ports |
 | `mcp.ts` | minimal MCP client for the session-scope proxy tools |
 | `wizard.ts`, `handoff.ts` | the `/conexus-connect` dialogs and the TUI hand-off (pure) |
 | `sidebar.ts` | the sidebar status text (pure) |
 | `location.ts` | the folder an RPC call is addressed to (pure) |
-| `index.ts`, `tui.ts`, `rpc.ts` | OpenCode server part, TUI part and their RPC contract |
+| `server.ts` | the server part's behaviour over a `Host` port (tested with a fake host) |
+| `index.ts` | the server part as an Effect plugin: builds the `Host` from OpenCode's Effect API (not covered by `npm test`, it needs OpenCode's `effect`) |
+| `tui.ts`, `rpc.ts` | TUI part and the RPC contract |

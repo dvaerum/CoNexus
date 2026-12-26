@@ -1,6 +1,7 @@
 // Delivery channel client (ADR-0021 / ADR-0032): the SSE stream down, the
 // status POST up, and the plugin-side drop rule. Network code only; nothing
 // here knows about OpenCode.
+import { errorCode, silent, type Logger } from "./log.ts"
 
 /** Incremental `text/event-stream` parser: returns the `data` payload of each completed event. */
 export class SseParser {
@@ -84,13 +85,21 @@ export type StreamOptions = {
   token: string
   signal: AbortSignal
   onFrame: (frame: any) => void
-  onError?: (message: string) => void
+  /** Stream problems and recoveries; never the token or a frame's content. */
+  log?: Logger
   onOpen?: () => void
   onState?: (state: StreamState) => void
   stallMs?: number
   minDelayMs?: number
   maxDelayMs?: number
 }
+
+const rejectionHint = (status: number) =>
+  status === 401 || status === 403
+    ? "CoNexus rejected the token"
+    : status === 404
+      ? "no delivery stream at that URL: check the MCP URL"
+      : "unexpected answer from CoNexus or a proxy in front of it"
 
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -110,6 +119,7 @@ export async function connectStream(o: StreamOptions): Promise<void> {
   const min = o.minDelayMs ?? 1000
   const max = o.maxDelayMs ?? 30_000
   const stallMs = o.stallMs ?? STALL_MS
+  const log = o.log ?? silent
   let delay = min
   let state: StreamState | undefined
   const setState = (next: StreamState) => {
@@ -135,7 +145,7 @@ export async function connectStream(o: StreamOptions): Promise<void> {
         signal: attempt.signal,
       })
       if (!res.ok || !res.body) {
-        o.onError?.(`delivery stream answered HTTP ${res.status}`)
+        log.warn("delivery stream rejected", { httpStatus: res.status, hint: rejectionHint(res.status), retryInMs: delay })
         await res.body?.cancel().catch(() => undefined)
       } else {
         o.onOpen?.()
@@ -148,27 +158,31 @@ export async function connectStream(o: StreamOptions): Promise<void> {
             gotBytes = true
             delay = min
             setState("connected")
+            log.info("delivery stream connected")
           }
           for (const data of parser.push(decoder.decode(chunk, { stream: true }))) {
             try {
               o.onFrame(JSON.parse(data))
-            } catch (e) {
-              o.onError?.(`dropped a frame that is not valid JSON: ${(e as Error).message}`)
+            } catch {
+              // Only the size: a JSON parse error quotes the start of the payload, which is a message body.
+              log.warn("dropped a frame that is not valid JSON", { bytes: data.length })
             }
           }
         }
+        if (!stalled) log.info("delivery stream ended by the server", { retryInMs: delay })
       }
     } catch (e) {
       if (o.signal.aborted) return
       if (stalled) {
         setState("stalled")
-        o.onError?.(
-          `delivery stream delivered no bytes for ${Math.round(stallMs / 1000)} s although CoNexus pings every ${PING_MS / 1000} s: ` +
-            "the connection is stalled, most likely a proxy in front of CoNexus buffering the event stream " +
-            "(nginx: proxy_buffering off and X-Accel-Buffering: no); reconnecting",
-        )
+        log.warn("delivery stream stalled", {
+          silentSeconds: Math.round(stallMs / 1000),
+          pingSeconds: PING_MS / 1000,
+          retryInMs: delay,
+          hint: "most likely a proxy in front of CoNexus buffering the event stream (nginx: proxy_buffering off and X-Accel-Buffering: no)",
+        })
       } else {
-        o.onError?.(`delivery stream error: ${(e as Error).message}`)
+        log.warn("delivery stream failed", { error: errorCode(e), detail: (e as Error).message, retryInMs: delay })
       }
     } finally {
       clearTimeout(watchdog)
