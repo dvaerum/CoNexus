@@ -4,6 +4,9 @@
 push (`features/aoe_notify.py` + the `config_aoe_*` settings), which is
 retired once this lands and is proven.
 **Date**: 2026-08-05
+**Amended by**: ADR-0033 (agent presence): `online` is now one verdict over every
+transport, including this one, and `transport_status` is shown only while the
+runtime is live.
 **Builds on**: ADR-0011 (event-driven coordination / `wait_for_events`),
 ADR-0012 (`wait_for_events` fan-out), ADR-0016 (config in `project_settings`),
 ADR-0018 (settings-schema registry).

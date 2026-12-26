@@ -7,9 +7,10 @@
 //! This in-process hub holds, per `agent_id`: the live SSE
 //! subscription(s) (a `Vec`, not a single slot -- a brief overlap
 //! across a reconnect tolerates without dropping frames, matching
-//! Python exactly) and the last-reported `transport-status`, a signal
-//! SEPARATE from this backend's own connection-presence (the
-//! `WaiterRegistry`-derived `online` field).
+//! Python exactly), the last-reported `transport-status`, and when the
+//! runtime last showed it was alive. Those are the facts the `delivery`
+//! source of [`crate::presence`] is derived from (ADR-0033); the
+//! derivation itself lives there, not here.
 //!
 //! Modelled on [`crate::operator_events::OperatorEventsHub`], but
 //! keyed by `agent_id` (one worker, potentially several concurrent
@@ -29,6 +30,22 @@ pub const VALID_STATUSES: &[&str] = &["working", "idle", "dormant", "dead"];
 /// How long an `attached` report stays true without a fresh heartbeat
 /// (ADR-0032: the plugin heartbeats about every 15 s).
 pub const ATTACHED_TTL: Duration = Duration::from_secs(45);
+
+/// How long after its last attach or status report a runtime still counts as
+/// alive (ADR-0033). Six times the OpenCode plugin's 15 s heartbeat and three
+/// times the AoE bridge's default 30 s, so one lost report never flaps it.
+pub const LIVENESS_TTL: Duration = Duration::from_secs(90);
+
+/// The delivery facts [`crate::presence`] derives the `delivery` source from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Liveness {
+    /// At least one delivery stream is open.
+    pub stream_open: bool,
+    /// Time since the runtime last attached or reported; `None` if never.
+    pub since_heartbeat: Option<Duration>,
+    /// The runtime's last report was `dead` (ADR-0021): it ended on purpose.
+    pub dead: bool,
+}
 
 /// What a runtime reported about unattached delivery (ADR-0032).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -74,6 +91,7 @@ pub struct DeliveryTransportHub {
     subs: Mutex<Vec<SubscriberRecord>>,
     status: Mutex<HashMap<String, String>>,
     gates: Mutex<HashMap<String, GateRecord>>,
+    heartbeats: Mutex<HashMap<String, Instant>>,
     next_id: AtomicU64,
 }
 
@@ -83,12 +101,30 @@ impl DeliveryTransportHub {
             subs: Mutex::new(Vec::new()),
             status: Mutex::new(HashMap::new()),
             gates: Mutex::new(HashMap::new()),
+            heartbeats: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }
     }
 
-    /// Register a live delivery stream for `agent_id`.
+    /// Register a live delivery stream for `agent_id`. A new stream is a new
+    /// runtime incarnation: it counts as a heartbeat and clears a recorded
+    /// `dead`, so a restarted session is not held offline until its first
+    /// status report (ADR-0021: the same identity re-attaches).
     pub fn subscribe(&self, agent_id: &str) -> Subscription {
+        self.subscribe_at(agent_id, Instant::now())
+    }
+
+    fn subscribe_at(&self, agent_id: &str, now: Instant) -> Subscription {
+        {
+            let mut status = self
+                .status
+                .lock()
+                .expect("delivery_transport mutex poisoned");
+            if status.get(agent_id).is_some_and(|s| s == "dead") {
+                status.remove(agent_id);
+            }
+        }
+        self.beat(agent_id, now);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let mut subs = self.subs.lock().expect("delivery_transport mutex poisoned");
@@ -152,11 +188,64 @@ impl DeliveryTransportHub {
     }
 
     pub fn set_status(&self, agent_id: &str, status: &str) {
+        self.set_status_at(agent_id, status, Instant::now());
+    }
+
+    fn set_status_at(&self, agent_id: &str, status: &str, now: Instant) {
         let mut map = self
             .status
             .lock()
             .expect("delivery_transport mutex poisoned");
         map.insert(agent_id.to_string(), status.to_string());
+        drop(map);
+        self.beat(agent_id, now);
+    }
+
+    fn beat(&self, agent_id: &str, now: Instant) {
+        self.heartbeats
+            .lock()
+            .expect("delivery_transport mutex poisoned")
+            .insert(agent_id.to_string(), now);
+    }
+
+    /// The facts presence is derived from (ADR-0033).
+    pub fn liveness(&self, agent_id: &str) -> Liveness {
+        self.liveness_at(agent_id, Instant::now())
+    }
+
+    fn liveness_at(&self, agent_id: &str, now: Instant) -> Liveness {
+        let stream_open = self.is_connected(agent_id);
+        let dead = self.get_status(agent_id).is_some_and(|s| s == "dead");
+        let since_heartbeat = self
+            .heartbeats
+            .lock()
+            .expect("delivery_transport mutex poisoned")
+            .get(agent_id)
+            .map(|at| now.saturating_duration_since(*at));
+        Liveness {
+            stream_open,
+            since_heartbeat,
+            dead,
+        }
+    }
+
+    /// Forget a worker's reported state (status, unattached-delivery gate,
+    /// heartbeat) when its identity is revoked (terminated, purged, token
+    /// rotated). Open streams are left to their own revalidation, which
+    /// closes them within one ping.
+    pub fn forget(&self, agent_id: &str) {
+        self.status
+            .lock()
+            .expect("delivery_transport mutex poisoned")
+            .remove(agent_id);
+        self.gates
+            .lock()
+            .expect("delivery_transport mutex poisoned")
+            .remove(agent_id);
+        self.heartbeats
+            .lock()
+            .expect("delivery_transport mutex poisoned")
+            .remove(agent_id);
     }
 
     /// Record the runtime's unattached-delivery report. An absent field is
@@ -403,6 +492,79 @@ mod tests {
         let hub = DeliveryTransportHub::new();
         hub.set_gate("alice", Some(false), Some(true));
         assert_eq!(hub.gate("bob"), UnattachedGate::default());
+    }
+
+    #[test]
+    fn an_unknown_agent_has_no_liveness() {
+        let hub = DeliveryTransportHub::new();
+        assert_eq!(
+            hub.liveness("nobody"),
+            Liveness {
+                stream_open: false,
+                since_heartbeat: None,
+                dead: false
+            }
+        );
+    }
+
+    #[test]
+    fn attaching_and_reporting_each_count_as_a_heartbeat() {
+        let hub = DeliveryTransportHub::new();
+        let t0 = Instant::now();
+        let _sub = hub.subscribe_at("alice", t0);
+        let l = hub.liveness_at("alice", t0 + Duration::from_secs(30));
+        assert!(l.stream_open);
+        assert_eq!(l.since_heartbeat, Some(Duration::from_secs(30)));
+
+        hub.set_status_at("alice", "idle", t0 + Duration::from_secs(40));
+        let l = hub.liveness_at("alice", t0 + Duration::from_secs(50));
+        assert_eq!(l.since_heartbeat, Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_status_report_without_a_stream_is_a_heartbeat_but_not_a_stream() {
+        let hub = DeliveryTransportHub::new();
+        let t0 = Instant::now();
+        hub.set_status_at("alice", "idle", t0);
+        let l = hub.liveness_at("alice", t0);
+        assert!(!l.stream_open);
+        assert_eq!(l.since_heartbeat, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_dead_report_is_visible_and_a_new_stream_clears_it() {
+        let hub = DeliveryTransportHub::new();
+        let sub = hub.subscribe("alice");
+        hub.set_status("alice", "dead");
+        assert!(hub.liveness("alice").dead);
+        hub.unsubscribe(sub.id);
+
+        let _again = hub.subscribe("alice");
+        assert!(!hub.liveness("alice").dead);
+        assert_eq!(hub.get_status("alice"), None);
+    }
+
+    #[test]
+    fn a_new_stream_keeps_a_non_dead_status() {
+        let hub = DeliveryTransportHub::new();
+        hub.set_status("alice", "working");
+        let _sub = hub.subscribe("alice");
+        assert_eq!(hub.get_status("alice").as_deref(), Some("working"));
+    }
+
+    #[test]
+    fn forget_clears_reported_state_but_leaves_open_streams_to_revalidation() {
+        let hub = DeliveryTransportHub::new();
+        let _sub = hub.subscribe("alice");
+        hub.set_status("alice", "idle");
+        hub.set_gate("alice", Some(false), Some(true));
+
+        hub.forget("alice");
+        assert_eq!(hub.get_status("alice"), None);
+        assert_eq!(hub.gate("alice"), UnattachedGate::default());
+        let l = hub.liveness("alice");
+        assert_eq!(l.since_heartbeat, None);
+        assert!(l.stream_open, "closing a stream is the revalidation's job");
     }
 
     #[test]

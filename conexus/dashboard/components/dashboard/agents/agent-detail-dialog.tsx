@@ -15,6 +15,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ViewDialogFooter } from "@/components/dashboard/shared/view-dialog-footer"
 import { agentPresence, type Agent, type Task } from "@/lib/api"
+import { presenceViaLabels } from "@/components/dashboard/agents/agent-presence"
 import { useAgentTasks } from "@/lib/queries/all-data"
 import { formatRelative } from "@/lib/utils"
 import { SafeMarkdown } from "@/components/dashboard/memory-value-view"
@@ -266,29 +267,38 @@ export const AgentDetailDialog = ({
             </div>
           </div>
 
-          {/* Wave 7 PR 2 — last MCP connection. ISO from
-              session_registry.sessions_for_agent's most recent
-              last_seen_at. Null when the agent has never opened a
-              /mcp stream in this backend process (i.e. the operator
-              registered the agent but hasn't pasted the snippet
-              into the user's claude config yet). */}
+          {/* Presence detail (ADR-0033): why the agent counts as online, and
+              the freshest evidence from any transport. `last_mcp_connection`
+              is NULL when the agent was not seen since this project's
+              backend started: presence is in memory. */}
           <div className="space-y-1">
             <Label className="text-xs text-muted-foreground uppercase tracking-wider">
-              Last MCP connection
+              Presence
             </Label>
             <div className="text-sm [overflow-wrap:anywhere]">
+              {agent.presence?.paused && (
+                <div className="text-amber-600">
+                  Paused by the operator (Disconnect) — offline whatever is connected.
+                </div>
+              )}
+              {presenceViaLabels(agent).length > 0 ? (
+                <div>Connected via {presenceViaLabels(agent).join(', ')}.</div>
+              ) : (
+                <div className="text-muted-foreground">Not connected.</div>
+              )}
               {agent.last_mcp_connection ? (
-                <>
-                  {new Date(agent.last_mcp_connection).toLocaleString()}{' '}
+                <div>
+                  Last seen {new Date(agent.last_mcp_connection).toLocaleString()}{' '}
                   <span className="text-muted-foreground">
                     ({formatRelative(agent.last_mcp_connection, { emptyLabel: 'unknown' })})
                   </span>
-                </>
+                </div>
               ) : (
-                <span className="text-muted-foreground italic">
-                  never connected — paste the .mcp.json snippet into
-                  the user’s claude config to bring this agent online
-                </span>
+                <div className="text-muted-foreground italic">
+                  not seen since this project’s backend started — paste the
+                  .mcp.json snippet into the user’s claude config, or connect
+                  its delivery runtime, to bring this agent online
+                </div>
               )}
             </div>
           </div>

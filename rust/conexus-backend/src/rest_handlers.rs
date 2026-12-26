@@ -1592,21 +1592,9 @@ pub async fn create_sample_memories(
 /// the migration plan's own note, since it's the one most likely to
 /// hide a byte-shape drift.
 ///
-/// **Documented scope gap, not a silent omission**: Python's presence
-/// merge (`_mcp_presence_for`) combines TWO signals -- a parked
-/// `wait_for_events` long-poll (the PRIMARY signal, Python's own
-/// comment: "the in-memory waiter registry... is the authoritative,
-/// zero-persistence record") and a live `GET /mcp` SSE stream via
-/// `core.session_registry` (the SECONDARY signal, also the source of
-/// `last_mcp_connection`). This port implements ONLY the primary
-/// signal (`WaiterRegistry::waiter_count`) -- `session_registry` has
-/// no Rust equivalent anywhere in this workspace yet; it belongs to
-/// the SSE/pub-sub subsystem Phase E1's own remaining PRs (`/api/
-/// events`, `/api/delivery`) will build. An agent connected via SSE
-/// only (not currently parked in a wait_for_events poll) shows offline
-/// here where Python would show online via the secondary signal --
-/// tracked as a real, bounded gap to close once `session_registry`'s
-/// Rust equivalent exists, not guessed at or stubbed early.
+/// Presence (`online`, `last_mcp_connection`, `presence`,
+/// `wait_for_events_in_flight`) comes from [`crate::presence`], the one place
+/// that derives it (ADR-0033).
 pub async fn all_data(
     State(shared): State<Arc<SharedState>>,
     Extension(resolved): Extension<ResolvedRestPrincipal>,
@@ -1669,11 +1657,10 @@ pub async fn all_data(
         .filter(|a| a.agent_id != "admin" && a.status != "tombstone")
         .map(|a| {
             let auto_event_loop = a.auto_event_loop;
-            // Authoritative Disconnect: a paused agent (per-agent OFF
-            // or global OFF) always reads offline, regardless of the
-            // waiter signal -- matches `_mcp_presence_for` exactly.
-            let paused = !auto_event_loop || !global_loop_on;
-            let online = !paused && shared.waiter_registry.waiter_count(&a.agent_id) > 0;
+            let presence = shared.presence().presence_of(
+                &a.agent_id,
+                crate::presence::Standing::of(&a.status, auto_event_loop, global_loop_on),
+            );
             let mut row = json!({
                 "agent_id": a.agent_id,
                 "created_at": a.created_at,
@@ -1692,18 +1679,16 @@ pub async fn all_data(
                 "profile_reviewed_at": a.profile_reviewed_at,
                 "profile_updated_by": a.profile_updated_by,
                 "auth_token": active_token_by_agent.get(&a.agent_id),
-                "wait_for_events_in_flight": shared.waiter_registry.waiter_count(&a.agent_id) > 0,
-                "online": online,
-                // Deferred (see fn doc): no session_registry yet, so
-                // there is no SSE-derived connection timestamp to
-                // report -- always None, not a guessed value.
-                "last_mcp_connection": Option::<String>::None,
+                "wait_for_events_in_flight": presence.waiting,
+                "online": presence.online,
+                // Historical name: the freshest evidence from ANY transport.
+                "last_mcp_connection": presence.last_seen_rfc3339(),
+                "presence": presence.to_json(),
             });
-            // Delivery-transport liveness plus the unattached-delivery report
-            // (ADR-0021 / ADR-0032): a distinct axis from MCP presence, null
-            // until a runtime reports.
+            // What the delivery runtime reported (ADR-0021 / ADR-0032), shown
+            // only while that runtime is itself live.
             if let Some(fields) =
-                delivery_fields(&shared.delivery_transport, &a.agent_id).as_object()
+                delivery_fields(&shared.delivery_transport, &a.agent_id, &presence).as_object()
             {
                 if let Some(obj) = row.as_object_mut() {
                     obj.extend(fields.clone());
@@ -2773,14 +2758,7 @@ pub async fn delete_message(
 /// operator-queryable) via `AgentRepository::list_for_dashboard`'s own
 /// SQL-level exclusion.
 ///
-/// **Documented scope gap, same shape as `/api/all-data`'s (PR 9)**:
-/// Python's `_mcp_presence_for` merges the waiter-registry PRIMARY
-/// signal with a `core.session_registry`-derived SECONDARY signal (live
-/// SSE streams, also `last_mcp_connection`'s source). `session_registry`
-/// has no Rust equivalent yet -- this port implements the primary
-/// (waiter) signal only for `online`/`last_mcp_connection`.
-/// `transport_status` (a THIRD, independent signal) is real as of
-/// PR 14 (`conexus-rest-delivery-transport`)'s `DeliveryTransportHub`.
+/// Presence fields come from [`crate::presence`], same as `/api/all-data`.
 pub async fn list_agents_dashboard(
     State(shared): State<Arc<SharedState>>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -2820,10 +2798,10 @@ pub async fn list_agents_dashboard(
     let agents_data: Vec<Value> = rows
         .iter()
         .map(|a| {
-            // Same Authoritative-Disconnect formula as `/api/all-data`
-            // (PR 9) -- see this fn's own doc for the documented gap.
-            let paused = !a.auto_event_loop || !global_loop_on;
-            let online = !paused && shared.waiter_registry.waiter_count(&a.agent_id) > 0;
+            let presence = shared.presence().presence_of(
+                &a.agent_id,
+                crate::presence::Standing::of(&a.status, a.auto_event_loop, global_loop_on),
+            );
             let mut row = json!({
                 "agent_id": a.agent_id,
                 "status": a.status,
@@ -2832,14 +2810,12 @@ pub async fn list_agents_dashboard(
                 "current_task": a.current_task,
                 "last_activity_at": a.last_activity_at,
                 "auto_event_loop": a.auto_event_loop,
-                "online": online,
-                "last_mcp_connection": if online { a.last_activity_at.clone() } else { None },
+                "online": presence.online,
+                "last_mcp_connection": presence.last_seen_rfc3339(),
+                "presence": presence.to_json(),
             });
-            // Delivery-transport liveness plus the unattached-delivery report
-            // (ADR-0021 / ADR-0032): a distinct axis from MCP presence, null
-            // until a runtime reports.
             if let Some(fields) =
-                delivery_fields(&shared.delivery_transport, &a.agent_id).as_object()
+                delivery_fields(&shared.delivery_transport, &a.agent_id, &presence).as_object()
             {
                 if let Some(obj) = row.as_object_mut() {
                     obj.extend(fields.clone());
@@ -3904,11 +3880,10 @@ impl Drop for DeliveryUnsubscribeGuard {
 
 /// `GET /api/delivery/stream` -- streams skinny delivery frames to the
 /// worker's runtime as SSE, matching `delivery_stream`. R13-F2: the
-/// re-validation predicate is `AgentRepository::is_live` (the same
-/// canonical `LIVE_AGENT_SQL`/`NOT_TERMINAL_SQL` DB-backed check
-/// `delivery_gate` itself used to admit the connection) -- a stream
-/// opened before revocation must tear down, not survive it
-/// (AC-R29-1's class).
+/// re-validation predicate is the one `delivery_gate` itself used to
+/// admit the connection, re-run on the opening bearer -- a stream
+/// opened before revocation (termination or token rotation) must tear
+/// down, not survive it (AC-R29-1's class).
 pub async fn delivery_stream(
     State(shared): State<Arc<SharedState>>,
     Extension(identity): Extension<crate::delivery_gate::ResolvedDeliveryIdentity>,
@@ -3916,26 +3891,25 @@ pub async fn delivery_stream(
     use axum::response::sse::{Event, KeepAlive, Sse};
     use conexus_wakeloop::stream_gates::{Liveness, RevalidatingStream, StreamSlice};
 
-    let agent_id = identity.agent_id;
-    let sub = shared.delivery_transport.subscribe(&agent_id);
+    let sub = shared.delivery_transport.subscribe(&identity.agent_id);
     let guard = DeliveryUnsubscribeGuard {
         shared: shared.clone(),
         id: sub.id,
     };
 
-    let agent_id_for_liveness = agent_id.clone();
+    let token_for_liveness = identity.token;
     let shared_for_liveness = shared.clone();
     let gate = RevalidatingStream::new(
         sub.receiver,
         move || {
             let shared = shared_for_liveness.clone();
-            let agent_id = agent_id_for_liveness.clone();
+            let token = token_for_liveness.clone();
             Box::pin(async move {
+                // The credential, not just the agent: a rotated token no
+                // longer resolves, so its stream ends instead of outliving
+                // the revocation.
                 let guard = shared.conn.lock().await;
-                let live =
-                    conexus_db::agent_repository::AgentRepository::is_live(&guard, &agent_id)
-                        .unwrap_or(false);
-                if live {
+                if delivery_bearer_live(&guard, &token) {
                     Liveness::live()
                 } else {
                     Liveness::revoked("agent bearer no longer live")
@@ -3963,15 +3937,35 @@ pub async fn delivery_stream(
     )
 }
 
+/// The admission predicate of `delivery_gate`, re-run on a stream's opening
+/// bearer: the token must still resolve to a live (not terminated or
+/// tombstoned) agent.
+fn delivery_bearer_live(conn: &rusqlite::Connection, token: &str) -> bool {
+    matches!(
+        conexus_db::agent_repository::AgentRepository::get_by_token(conn, token),
+        Ok(Some(row))
+            if !conexus_db::agent_repository::TERMINAL_AGENT_STATUSES.contains(&row.status.as_str())
+    )
+}
+
 /// The delivery-transport fields of an agents-list row (ADR-0021 + ADR-0032):
 /// the runtime-reported `transport_status` and its unattached-delivery report.
-/// `wake_unattached` is `null` until the runtime reports it.
-fn delivery_fields(hub: &crate::delivery_transport::DeliveryTransportHub, agent_id: &str) -> Value {
+/// They describe the runtime, so they are shown only while it is live
+/// (`presence` has the `delivery` source) or when it reported `dead`;
+/// otherwise a vanished runtime would keep its last `idle`/`working` forever
+/// next to an OFFLINE agent. `wake_unattached` is `null` until reported.
+fn delivery_fields(
+    hub: &crate::delivery_transport::DeliveryTransportHub,
+    agent_id: &str,
+    presence: &crate::presence::Presence,
+) -> Value {
+    let live = presence.has(crate::presence::Source::Delivery);
     let gate = hub.gate(agent_id);
+    let status = hub.get_status(agent_id).filter(|s| live || s == "dead");
     json!({
-        "transport_status": hub.get_status(agent_id),
-        "wake_unattached": gate.wake_unattached,
-        "attached": gate.attached,
+        "transport_status": status,
+        "wake_unattached": if live { gate.wake_unattached } else { None },
+        "attached": live && gate.attached,
     })
 }
 
@@ -4135,6 +4129,7 @@ mod tests {
             operator_events: crate::operator_events::OperatorEventsHub::new(),
             delivery_transport: crate::delivery_transport::DeliveryTransportHub::new(),
             delivery_scheduler: crate::delivery_scheduler::SchedulerState::new(),
+            session_registry: crate::session_registry::SessionRegistry::new(),
             sea_orm_db,
         })
     }
@@ -4566,6 +4561,128 @@ mod tests {
         let json = body_json(resp).await;
         assert_eq!(json["tokens_visible"], true);
         assert_eq!(json["agents"][0]["auth_token"], "tok-1");
+    }
+
+    // ── agent presence on the agents endpoints (ADR-0033) ───────────
+
+    async fn shared_with_agent(auto_event_loop: bool, status: &str) -> Arc<SharedState> {
+        let conn = test_conn();
+        conn.execute(
+            "INSERT INTO agents (token, agent_id, created_at, status, working_directory, \
+             color, auto_event_loop) VALUES ('tok-1', 'alice', '2026-01-01T00:00:00Z', ?1, \
+             '/tmp', '#abc', ?2)",
+            rusqlite::params![status, auto_event_loop],
+        )
+        .unwrap();
+        test_shared_state(conn).await
+    }
+
+    async fn all_data_agent(shared: &Arc<SharedState>) -> Value {
+        let resolved = resolved_forwarding("op1", conexus_core::capability::ProjectRole::Operator);
+        let resp = all_data(State(shared.clone()), Extension(resolved), query(&[])).await;
+        body_json(resp).await["agents"][0].clone()
+    }
+
+    async fn listed_agent(shared: &Arc<SharedState>) -> Value {
+        let resp = list_agents_dashboard(State(shared.clone()), query(&[])).await;
+        body_json(resp).await[0].clone()
+    }
+
+    #[tokio::test]
+    async fn a_delivery_attached_agent_is_online_on_both_agents_endpoints() {
+        let shared = shared_with_agent(true, "active").await;
+        let _stream = shared.delivery_transport.subscribe("alice");
+        shared.delivery_transport.set_status("alice", "idle");
+
+        for agent in [all_data_agent(&shared).await, listed_agent(&shared).await] {
+            assert_eq!(agent["online"], true, "{agent}");
+            assert_eq!(agent["presence"]["online"], true);
+            assert_eq!(agent["presence"]["via"], json!(["delivery"]));
+            assert!(agent["last_mcp_connection"].is_string());
+            assert_eq!(agent["last_mcp_connection"], agent["presence"]["last_seen"]);
+            assert_eq!(agent["transport_status"], "idle");
+        }
+    }
+
+    #[tokio::test]
+    async fn online_and_the_presence_breakdown_never_disagree() {
+        let shared = shared_with_agent(true, "active").await;
+        let before = all_data_agent(&shared).await;
+        assert_eq!(before["online"], false);
+        assert_eq!(before["presence"]["online"], false);
+        assert_eq!(before["presence"]["via"], json!([]));
+        assert!(before["presence"]["last_seen"].is_null());
+        assert!(before["last_mcp_connection"].is_null());
+
+        let guard = shared.session_registry.open_connection("alice");
+        let during = all_data_agent(&shared).await;
+        assert_eq!(during["online"], during["presence"]["online"]);
+        assert_eq!(during["online"], true);
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn a_paused_agent_reads_offline_but_still_lists_what_is_connected() {
+        let shared = shared_with_agent(false, "active").await;
+        let _stream = shared.delivery_transport.subscribe("alice");
+        let agent = all_data_agent(&shared).await;
+        assert_eq!(agent["online"], false);
+        assert_eq!(agent["presence"]["paused"], true);
+        assert_eq!(agent["presence"]["via"], json!(["delivery"]));
+    }
+
+    #[tokio::test]
+    async fn a_terminated_agent_is_never_online_whatever_is_connected() {
+        let shared = shared_with_agent(true, "terminated").await;
+        let _stream = shared.delivery_transport.subscribe("alice");
+        let _conn = shared.session_registry.open_connection("alice");
+        let agent = all_data_agent(&shared).await;
+        assert_eq!(agent["online"], false);
+        assert_eq!(agent["presence"]["via"], json!([]));
+        assert_eq!(agent["wait_for_events_in_flight"], false);
+    }
+
+    #[tokio::test]
+    async fn rotating_the_token_revokes_what_was_connected_under_the_old_one() {
+        let shared = shared_with_agent(true, "active").await;
+        let _stream = shared.delivery_transport.subscribe("alice");
+        let _conn = shared.session_registry.open_connection("alice");
+        assert_eq!(all_data_agent(&shared).await["online"], true);
+
+        let resp = rotate_agent_token(
+            Path("alice".to_string()),
+            State(shared.clone()),
+            Extension(resolved_forwarding(
+                "op1",
+                conexus_core::capability::ProjectRole::Operator,
+            )),
+            Bytes::from("{}"),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let agent = all_data_agent(&shared).await;
+        assert_eq!(agent["online"], false, "{agent}");
+        assert_eq!(agent["presence"]["via"], json!([]));
+        assert!(agent["presence"]["last_seen"].is_null());
+    }
+
+    #[tokio::test]
+    async fn a_failed_rotation_leaves_presence_alone() {
+        let shared = shared_with_agent(true, "active").await;
+        let _conn = shared.session_registry.open_connection("alice");
+        let resp = rotate_agent_token(
+            Path("ghost".to_string()),
+            State(shared.clone()),
+            Extension(resolved_forwarding(
+                "op1",
+                conexus_core::capability::ProjectRole::Operator,
+            )),
+            Bytes::from("{}"),
+        )
+        .await;
+        assert_ne!(resp.status(), StatusCode::OK);
+        assert_eq!(all_data_agent(&shared).await["online"], true);
     }
 
     #[tokio::test]
@@ -5617,20 +5734,105 @@ mod tests {
     #[test]
     fn delivery_fields_default_to_null_null_false_for_an_unknown_agent() {
         let hub = crate::delivery_transport::DeliveryTransportHub::new();
-        let f = delivery_fields(&hub, "nobody");
+        let f = delivery_fields(&hub, "nobody", &no_presence());
         assert!(f["transport_status"].is_null());
         assert!(f["wake_unattached"].is_null());
         assert_eq!(f["attached"], false);
     }
 
+    fn presence_of(
+        hub: &crate::delivery_transport::DeliveryTransportHub,
+        agent_id: &str,
+    ) -> crate::presence::Presence {
+        let waiters = conexus_wakeloop::waiter_registry::WaiterRegistry::new();
+        let sessions = crate::session_registry::SessionRegistry::new();
+        crate::presence::Sources {
+            waiters: &waiters,
+            sessions: &sessions,
+            delivery: hub,
+        }
+        .presence_of(agent_id, crate::presence::Standing::Active)
+    }
+
+    fn no_presence() -> crate::presence::Presence {
+        presence_of(
+            &crate::delivery_transport::DeliveryTransportHub::new(),
+            "nobody",
+        )
+    }
+
     #[test]
-    fn delivery_fields_reflect_what_the_runtime_reported() {
+    fn delivery_fields_reflect_what_a_live_runtime_reported() {
         let hub = crate::delivery_transport::DeliveryTransportHub::new();
+        let _stream = hub.subscribe("alice");
         hub.set_status("alice", "idle");
         hub.set_gate("alice", Some(false), Some(true));
-        let f = delivery_fields(&hub, "alice");
+        let f = delivery_fields(&hub, "alice", &presence_of(&hub, "alice"));
         assert_eq!(f["transport_status"], "idle");
         assert_eq!(f["wake_unattached"], false);
         assert_eq!(f["attached"], true);
+    }
+
+    #[test]
+    fn delivery_fields_hide_a_vanished_runtimes_last_report() {
+        let hub = crate::delivery_transport::DeliveryTransportHub::new();
+        let stream = hub.subscribe("alice");
+        hub.set_status("alice", "working");
+        hub.set_gate("alice", Some(false), Some(true));
+        hub.unsubscribe(stream.id);
+        let f = delivery_fields(&hub, "alice", &presence_of(&hub, "alice"));
+        assert!(f["transport_status"].is_null(), "{f}");
+        assert!(f["wake_unattached"].is_null(), "{f}");
+        assert_eq!(f["attached"], false);
+    }
+
+    fn conn_with_agent() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conexus_db::schema::init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO agents (token, agent_id, created_at, status, working_directory, \
+             agent_role) VALUES ('tok-1', 'alice', '2026-01-01T00:00:00Z', 'active', '/tmp', 'worker')",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn a_delivery_stream_stays_live_while_its_bearer_resolves() {
+        assert!(delivery_bearer_live(&conn_with_agent(), "tok-1"));
+    }
+
+    #[test]
+    fn rotating_the_token_ends_a_stream_opened_with_the_old_one() {
+        let conn = conn_with_agent();
+        conn.execute(
+            "UPDATE agents SET token = 'tok-2' WHERE agent_id = 'alice'",
+            [],
+        )
+        .unwrap();
+        assert!(!delivery_bearer_live(&conn, "tok-1"));
+        assert!(delivery_bearer_live(&conn, "tok-2"));
+    }
+
+    #[test]
+    fn terminating_the_agent_ends_its_delivery_stream() {
+        let conn = conn_with_agent();
+        conn.execute(
+            "UPDATE agents SET status = 'terminated' WHERE agent_id = 'alice'",
+            [],
+        )
+        .unwrap();
+        assert!(!delivery_bearer_live(&conn, "tok-1"));
+    }
+
+    #[test]
+    fn delivery_fields_still_show_a_dead_report() {
+        let hub = crate::delivery_transport::DeliveryTransportHub::new();
+        let stream = hub.subscribe("alice");
+        hub.set_status("alice", "dead");
+        hub.unsubscribe(stream.id);
+        let f = delivery_fields(&hub, "alice", &presence_of(&hub, "alice"));
+        assert_eq!(f["transport_status"], "dead");
     }
 }

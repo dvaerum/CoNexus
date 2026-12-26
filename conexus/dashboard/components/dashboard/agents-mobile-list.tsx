@@ -12,6 +12,7 @@ import { transportStatusBadge, unattachedDeliveryBadge } from "@/lib/status"
 import {
   PRESENCE_LABEL,
   PRESENCE_TONE,
+  presenceTitle,
 } from "@/components/dashboard/agents/agent-presence"
 
 /**
@@ -89,6 +90,7 @@ export function AgentMobileCard({
         </div>
         <Badge
           variant="outline"
+          title={presenceTitle(presence, agent)}
           className={cn(
             "shrink-0 text-[10px] font-semibold border-0 px-2 py-0.5 rounded-md uppercase tracking-wider",
             PRESENCE_TONE[presence],
@@ -96,8 +98,9 @@ export function AgentMobileCard({
         >
           {PRESENCE_LABEL[presence]}
         </Badge>
-        {/* ADR-0021: delivery transport_status — distinct axis from
-            the presence badge; rendered only when reported. */}
+        {/* ADR-0021: what the delivery runtime reports it is doing; sent
+            only while that runtime is live, so it never contradicts the
+            presence badge. */}
         {transport && (
           <Badge
             variant="outline"

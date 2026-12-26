@@ -25,15 +25,18 @@ use axum::Json;
 
 use crate::server::SharedState;
 
-/// The resolved delivery-transport caller identity -- just the
-/// `agent_id`, stamped onto the request's extensions and read back by
-/// both `/api/delivery/*` handlers. No `Principal`/capability
-/// resolution here (unlike `rest_gate`'s `ResolvedRestPrincipal`):
-/// this channel has no notion of authorization beyond "a live agent's
-/// own bearer, for its own stream" -- there is nothing else to gate.
+/// The resolved delivery-transport caller identity -- the `agent_id` and the
+/// bearer that proved it, stamped onto the request's extensions and read back
+/// by both `/api/delivery/*` handlers. The bearer lets a long-lived stream
+/// re-check the credential itself, so rotating the token ends streams opened
+/// with the old one. No `Principal`/capability resolution here (unlike
+/// `rest_gate`'s `ResolvedRestPrincipal`): this channel has no notion of
+/// authorization beyond "a live agent's own bearer, for its own stream" --
+/// there is nothing else to gate.
 #[derive(Clone)]
 pub struct ResolvedDeliveryIdentity {
     pub agent_id: String,
+    pub token: String,
 }
 
 fn unauthorized() -> Response {
@@ -68,7 +71,7 @@ pub async fn require_delivery_agent_bearer(
             v.strip_prefix("Bearer ")
                 .or_else(|| v.strip_prefix("bearer "))
         })
-        .map(str::trim);
+        .map(|t| t.trim().to_string());
 
     let Some(token) = token.filter(|t| !t.is_empty()) else {
         return unauthorized();
@@ -78,13 +81,14 @@ pub async fn require_delivery_agent_bearer(
     }
 
     let guard = shared.conn.lock().await;
-    let row = conexus_db::agent_repository::AgentRepository::get_by_token(&guard, token);
+    let row = conexus_db::agent_repository::AgentRepository::get_by_token(&guard, &token);
     drop(guard);
 
     match row {
         Ok(Some(row)) if row.status != "terminated" && row.status != "tombstone" => {
             request.extensions_mut().insert(ResolvedDeliveryIdentity {
                 agent_id: row.agent_id,
+                token,
             });
             next.run(request).await
         }

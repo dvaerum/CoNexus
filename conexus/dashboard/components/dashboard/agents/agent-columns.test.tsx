@@ -83,7 +83,52 @@ describe("useAgentColumns", () => {
     render(<Harness agents={[mk({})]} />)
     const r = row("worker-1")
     const badge = within(r).getByText("OFFLINE")
-    expect(badge.getAttribute("title")).toMatch(/no MCP session yet/i)
+    expect(badge.getAttribute("title")).toMatch(/not seen since this project/i)
+  })
+
+  it("says why an agent is ONLINE in the badge tooltip", () => {
+    render(
+      <Harness
+        agents={[
+          mk({
+            online: true,
+            presence: {
+              online: true,
+              paused: false,
+              via: ["delivery"],
+              last_seen: "2026-12-26T12:00:00.000Z",
+              waiting: false,
+            },
+          } as Partial<Agent>),
+        ]}
+      />,
+    )
+    const badge = within(row("worker-1")).getByText("ONLINE")
+    expect(badge.getAttribute("title")).toBe("Online via its delivery runtime.")
+  })
+
+  it("shows a delivery-attached agent ONLINE next to its delivery status, never OFFLINE", () => {
+    render(
+      <Harness
+        agents={[
+          mk({
+            online: true,
+            transport_status: "idle",
+            presence: {
+              online: true,
+              paused: false,
+              via: ["delivery"],
+              last_seen: "2026-12-26T12:00:00.000Z",
+              waiting: false,
+            },
+          } as Partial<Agent>),
+        ]}
+      />,
+    )
+    const r = row("worker-1")
+    expect(within(r).getByText("ONLINE")).toBeTruthy()
+    expect(within(r).getByText("IDLE")).toBeTruthy()
+    expect(within(r).queryByText("OFFLINE")).toBeNull()
   })
 
   it("labels a live agent ONLINE and a terminated one TERMINATED", () => {

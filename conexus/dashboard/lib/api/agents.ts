@@ -40,29 +40,25 @@ export interface Agent {
   // Event-coord PR-1: ISO cursor for `fetch_events_since` (PR-2).
   // NULL until the agent first drains its catch-up window.
   last_event_seen_at?: string | null
-  // Event-coord PR-3: TRUE while the agent currently has an
-  // in-flight `wait_for_events` long-poll call (i.e. while its
-  // `g.lock_for(agent_id)` is held). Drives the "waiting" chip on
-  // the Agents table and the "X agents currently in wait" count on
-  // the Settings page. Always FALSE for the synthetic Admin row.
+  // TRUE while a `wait_for_events` long-poll is parked on a connection that
+  // is still open (`presence.waiting`). Drives the "waiting" chip on the
+  // Agents table and the "X agents currently in wait" count on the Settings
+  // page. Always FALSE for a terminated agent.
   wait_for_events_in_flight?: boolean
   // Phase 2 Wave 2b (plan §2e): role tier. Defaults to 'worker' for
   // any legacy row that pre-dates Wave 1a's migration. 'manager'
   // grants the manager-tier privileges Wave 3 enforces on tool calls.
   agent_role?: 'worker' | 'manager'
-  // Wave 7 PR 2 — coordinator transition. Live MCP-session presence
-  // derived server-side from `conexus/core/session_registry.py`:
-  // - `online: true` iff this agent's bearer is currently subscribed
-  //   to a live /mcp stream (runtime queue attached).
-  // - `last_mcp_connection`: ISO-UTC `last_seen_at` of the most
-  //   recent MCP session this agent opened in the current backend
-  //   process (NULL when no stream has ever been opened — the
-  //   "Pending — paste snippet into claude .mcp.json" case).
-  // Replaces spawn-lifecycle badges in the agents list. Old clients
-  // that don't read these fields stay on the legacy `status` field
-  // (which is still surfaced, just not the source of the badge).
+  // Presence (ADR-0033), derived server-side from every transport the agent
+  // can be reached through, not only `/mcp`:
+  // - `online` is `presence.online`: not paused, and at least one source live.
+  // - `last_mcp_connection` is `presence.last_seen` under its historical name:
+  //   the freshest evidence from any transport, NULL when none since the
+  //   backend started.
+  // - `presence` says WHY: see `AgentPresenceInfo`. Absent on an older backend.
   online?: boolean
   last_mcp_connection?: string | null
+  presence?: AgentPresenceInfo
   // Agent self-service profile (migration 0018): the agent's own
   // free-text "what I do / how I work / what to ask me" description,
   // authored via the update_agent_profile MCP tool and curatable by the
@@ -71,13 +67,11 @@ export interface Agent {
   profile_updated_at?: string | null
   profile_updated_by?: string | null
   profile_reviewed_at?: string | null
-  // ADR-0021 delivery transport liveness, reported per-agent by the
-  // delivery transport worker (`_mcp_presence_for` in
-  // app/routers/agents.py). Distinct from `agentPresence()` (which
-  // reflects the live /mcp stream): this is the delivery side-channel's
-  // own view of whether the agent is actively working / idle / dormant /
-  // dead. NULL or absent when no delivery transport has reported for
-  // this agent yet — the UI renders nothing in that case.
+  // ADR-0021 delivery runtime's own report of what the session is doing
+  // (working / idle / dormant / dead). Not a second presence signal: the
+  // backend sends it only while the runtime is live (or reported `dead`), so
+  // it can never sit next to an OFFLINE agent with a stale `idle`. NULL or
+  // absent otherwise; the UI renders nothing then.
   transport_status?: TransportStatus | null
   // ADR-0032 unattached-delivery report. `wake_unattached` is null/absent
   // until the runtime reports it (the AoE bridge never does); `attached`
@@ -86,23 +80,35 @@ export interface Agent {
   attached?: boolean
 }
 
-/** ADR-0021 delivery transport per-agent liveness. Reported by the
- *  delivery transport worker; separate axis from MCP-stream presence
- *  (`AgentPresence`). */
+/** ADR-0021 delivery runtime state, reported by the runtime. Says what the
+ *  session is doing; whether the agent is online is `AgentPresence`. */
 export type TransportStatus = 'working' | 'idle' | 'dormant' | 'dead'
 
-/** Wave 7 PR 2 — derived presence kind for the agents list / detail
- *  panel. Sourced from the new `online` + `last_mcp_connection`
- *  fields plus the existing `status` column (terminated takes
- *  precedence so a terminated agent never shows "Online" even
- *  during the brief window before its bearer's MCP stream tears
- *  down on the wire).
+/** Why an agent counts as online (ADR-0033). */
+export type PresenceSource = 'mcp_connection' | 'mcp_recent' | 'delivery'
+
+/** The server's presence breakdown. `online` always equals
+ *  `!paused && via.length > 0`; `via` may be non-empty while `paused`. */
+export interface AgentPresenceInfo {
+  online: boolean
+  /** The operator paused the agent (Disconnect): offline whatever is connected. */
+  paused: boolean
+  via: PresenceSource[]
+  /** Freshest evidence from any transport; null if none since backend start. */
+  last_seen: string | null
+  /** A `wait_for_events` is parked on a connection that is still open. */
+  waiting: boolean
+}
+
+/** Derived presence kind for the agents list / detail panel, from `online`,
+ *  `last_mcp_connection` and the `status` column (terminated takes
+ *  precedence so a terminated agent never shows "Online").
  *
  *  - `terminated`: row's status column is `terminated`.
- *  - `online`: live MCP stream attached.
- *  - `offline`: registered + previously connected, no live stream.
- *  - `pending`: registered + never connected (the operator hasn't
- *    pasted the snippet into the user's claude yet). */
+ *  - `online`: reachable through some transport (`presence.via` says which).
+ *  - `offline`: seen since the backend started, not reachable now.
+ *  - `pending`: not seen since the backend started. Presence is in memory, so
+ *    after a restart every agent is `pending` until it reconnects. */
 export type AgentPresence = 'online' | 'offline' | 'pending' | 'terminated'
 
 export function agentPresence(agent: Agent): AgentPresence {
