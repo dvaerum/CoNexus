@@ -6,6 +6,7 @@ import { createSignal, onCleanup } from "solid-js"
 import { Plugin } from "@opencode/plugin/tui"
 import { Conexus } from "./rpc.ts"
 import { requestAt, sessionDirectory } from "./location.ts"
+import { sidebarText } from "./sidebar.ts"
 import { runConnect, type Api, type Ui } from "./wizard.ts"
 
 const ROUTE_POLL_MS = 1_000
@@ -119,19 +120,3 @@ export default Plugin.define({
     }
   },
 })
-
-function sidebarText(st: { view: string; wakeUnattached?: boolean }): string {
-  const wake = `wake unattached: ${st.wakeUnattached ? "on" : "off"}`
-  switch (st.view) {
-    case "owner":
-      return `CoNexus\n✓ connected (folder)\n  ${wake}`
-    case "session":
-      return `CoNexus\n✓ connected (this session)\n  ${wake}`
-    case "other":
-      return "CoNexus\n! held by another session\n  tools hidden here"
-    case "unclaimed":
-      return "CoNexus\n… folder configured\n  no session holds it"
-    default:
-      return "CoNexus\n✗ not connected"
-  }
-}

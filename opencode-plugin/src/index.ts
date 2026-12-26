@@ -168,7 +168,8 @@ export default Plugin.define({
       const view = manager.viewOf(i.dir, i.sessionID)
       const s = manager.snapshot()
       const config = view === "session" ? s.sessions[i.sessionID]?.config : s.dirs[i.dir]?.config
-      return { view, ...(config ? { endpoint: config.endpoint, wakeUnattached: config.wakeUnattached } : {}) }
+      const stream = manager.streamState(i.dir, i.sessionID)
+      return { view, ...(config ? { endpoint: config.endpoint, wakeUnattached: config.wakeUnattached } : {}), ...(stream ? { stream } : {}) }
     }
     const changed = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
       const r = await fn(...a)
