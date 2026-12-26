@@ -33,7 +33,8 @@ Prerequisites:
 
 - **Rust** (stable toolchain — `rustup toolchain install stable
   --component rustfmt --component clippy`)
-- **Node.js 22.x** (for the dashboard)
+- **Node.js 22.22.2+** (for the dashboard; the exact range is
+  `engines.node` in `conexus/dashboard/package.json`)
 - **Nix** with flakes enabled (for packaging/deployment checks —
   optional unless you're touching `nix/`)
 - **Ollama** with a small embedding model (`qwen3-embedding:0.6b`

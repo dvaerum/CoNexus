@@ -603,7 +603,8 @@ Watch your AI team work in real-time through the dashboard. Every action is logg
 ## System Requirements
 
 - **Rust**: stable toolchain (backend/router, `rust/`)
-- **Node.js**: 22.0.0+ (dashboard, recommended: 22.16.0)
+- **Node.js**: 22.22.2+ on 22.x, 24.15.0+, or 26+ (dashboard; the
+  authoritative range is `engines.node` in `conexus/dashboard/package.json`)
 - **npm**: 9.0.0+ (recommended: 10.9.2)
 - **Nix** with flakes enabled (the real deployment path; also the
   easiest way to build the Rust binaries + dashboard together)
@@ -616,10 +617,10 @@ For consistent development environment:
 ```bash
 # Using nvm (Node Version Manager) — the .nvmrc lives in the
 # dashboard directory, so cd there first
-(cd conexus/dashboard && nvm use)  # Automatically uses Node v22.16.0 from .nvmrc
+(cd conexus/dashboard && nvm use)  # Automatically uses the Node version from .nvmrc
 
 # Or manually check versions
-node --version    # Should be >=22.0.0
+node --version    # Must satisfy engines.node in conexus/dashboard/package.json
 npm --version     # Should be >=9.0.0
 rustc --version   # stable toolchain
 ```
