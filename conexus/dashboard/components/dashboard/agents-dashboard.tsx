@@ -36,6 +36,7 @@ import {
   type AgentEditUpdates,
 } from "@/components/dashboard/agents/edit-agent-dialog"
 import { TerminateAgentDialog } from "@/components/dashboard/agents/terminate-agent-dialog"
+import { RotateTokenDialog } from "@/components/dashboard/agents/rotate-token-dialog"
 import { PurgeAgentDialog } from "@/components/dashboard/agents/purge-agent-dialog"
 
 export function AgentsDashboard() {
@@ -99,6 +100,7 @@ export function AgentsDashboard() {
   const taskDialog = useDialog<Task>(taskByIdSelector)
   const purgeDialog = useDialog<string>(identitySelector)       // holds purge-target agent_id
   const terminateDialog = useDialog<string>(identitySelector)   // holds terminate-target agent_id
+  const rotateDialog = useDialog<string>(identitySelector)      // holds rotate-target agent_id
   const editDialog = useDialog<Agent>(agentSelector)
   const detailDialog = useDialog<Agent>(agentSelector)
 
@@ -258,20 +260,15 @@ export function AgentsDashboard() {
     }
   }, [])
 
-  // Rotate token — the backend endpoint (POST /api/agents/{id}/rotate-token)
-  // existed with no UI control anywhere to call it (user report). Returns
-  // the fresh token so AgentDetailDialog can show it immediately, rather
-  // than waiting on the next all-data refetch to catch up.
+  // Rotate token — confirmed in <RotateTokenDialog>, which owns the
+  // reveal-once of the returned token. Errors propagate so that dialog
+  // can show them inline; the token goes straight back to it and is
+  // never kept here.
   const handleRotateToken = useCallback(async (agentId: string) => {
-    try {
-      const res = await apiClient.rotateAgentToken(agentId)
-      scheduleDashboardRefresh()
-      toastSuccess(`Agent "${agentId}" token rotated — the old token is now invalid.`)
-      return res.agent_token
-    } catch (error) {
-      toastError(error, `Failed to rotate token for ${agentId}`)
-      return undefined
-    }
+    const res = await apiClient.rotateAgentToken(agentId)
+    scheduleDashboardRefresh()
+    toastSuccess(`Agent "${agentId}" token rotated — the old token is now invalid.`)
+    return res.agent_token
   }, [])
 
   const handleDisconnectAll = async () => {
@@ -539,11 +536,9 @@ export function AgentsDashboard() {
           }}
           onRotateToken={() => {
             const agent = detailDialog.data
-            if (!agent) return Promise.resolve(undefined)
-            // Deliberately does NOT close the dialog like the other
-            // handlers above — the operator needs to see + copy the
-            // freshly minted token immediately, in place.
-            return handleRotateToken(agent.agent_id)
+            if (!agent) return
+            detailDialog.close()
+            rotateDialog.open(agent.agent_id)
           }}
         />
 
@@ -567,6 +562,16 @@ export function AgentsDashboard() {
           onConfirmed={async (agentId) => {
             await handleTerminateAgent(agentId)
           }}
+        />
+
+        {/* Rotate-token confirm + reveal-once dialog */}
+        <RotateTokenDialog
+          agentId={rotateDialog.data}
+          open={rotateDialog.isOpen}
+          onOpenChange={(open) => {
+            if (!open) rotateDialog.close()
+          }}
+          onConfirmed={handleRotateToken}
         />
 
         {/* Task Details Dialog */}

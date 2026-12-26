@@ -17,6 +17,7 @@ export const AGENTS_SOURCES = [
   "components/dashboard/agents/agent-presence.tsx",
   "components/dashboard/agents/edit-agent-dialog.tsx",
   "components/dashboard/agents/purge-agent-dialog.tsx",
+  "components/dashboard/agents/rotate-token-dialog.tsx",
   "components/dashboard/agents/register-agent-modal.tsx",
   "components/dashboard/agents/terminate-agent-dialog.tsx",
   "components/dashboard/agents-mobile-list.tsx",

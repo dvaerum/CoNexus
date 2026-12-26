@@ -235,11 +235,12 @@ export function agentsApi(core: ApiClient) {
       })
     },
 
-    // Mint a fresh bearer token, invalidating the old one immediately —
-    // the backend was wired for this (POST /api/agents/{id}/rotate-token,
-    // conexus-backend::rest_handlers::rotate_agent_token) but no UI
-    // control ever called it. Same response shape as registerAgent's
-    // agent_token field. PR D: cookie auth.
+    // Mint a fresh bearer token, invalidating the old one immediately
+    // (POST /api/agents/{id}/rotate-token,
+    // conexus-backend::rest_handlers::rotate_agent_token). The token is
+    // returned once; callers must not retain it (see RotateTokenDialog).
+    // Same response shape as registerAgent's agent_token field. PR D:
+    // cookie auth.
     rotateAgentToken(
       agentId: string,
     ): Promise<{ success: boolean; agent_id: string; agent_token: string; message: string }> {
