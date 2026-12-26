@@ -451,7 +451,7 @@ pub async fn proxy_to_backend(
         .to_string();
     let is_streaming = stream_request || ctype.starts_with("text/event-stream");
 
-    let out_headers: Vec<(String, String)> = upstream
+    let mut out_headers: Vec<(String, String)> = upstream
         .headers()
         .iter()
         .filter(|(k, _)| {
@@ -463,6 +463,14 @@ pub async fn proxy_to_backend(
     let status = upstream.status().as_u16();
 
     if is_streaming {
+        // A reverse proxy such as nginx buffers small SSE writes for HTTP/1.1 clients (no first
+        // byte, no keep-alive), which starves delivery-stream clients that cannot speak HTTP/2.
+        if !out_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("x-accel-buffering"))
+        {
+            out_headers.push(("x-accel-buffering".to_string(), "no".to_string()));
+        }
         if guard.is_none() {
             // R4-F2: a POST that turned out streaming (e.g.
             // wait_for_events' uncapped heartbeat hold) retroactively
@@ -1343,5 +1351,89 @@ mod tests {
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding")
                 || k.eq_ignore_ascii_case("content-length")));
+    }
+
+    async fn proxy_get(
+        content_type: Option<&'static str>,
+        extra_header: Option<(&'static str, &'static str)>,
+        path: &str,
+    ) -> ProxyResponse {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_dir = dir.path().join("sockets");
+        std::fs::create_dir_all(sock_dir.join("proj-a")).unwrap();
+        spawn_backend(sock_dir.join("proj-a").join("backend.sock"), move |_req| {
+            let mut b = Response::builder().status(StatusCode::OK);
+            if let Some(ct) = content_type {
+                b = b.header("content-type", ct);
+            }
+            if let Some((k, v)) = extra_header {
+                b = b.header(k, v);
+            }
+            b.body(Full::new(Bytes::from_static(b"data: hi\n\n")))
+                .unwrap()
+        })
+        .await;
+        let registry = registry_with(dir.path(), "proj-a");
+        let store = RuntimeStore::new();
+        let stream_caps = Arc::new(StreamCapRegistry::new(4, 64));
+        proxy_to_backend(
+            &store,
+            &stream_caps,
+            &registry,
+            &sock_dir,
+            "proj-a",
+            &fast_ensure_cfg(),
+            ProxyRequest {
+                method: Method::GET,
+                path_and_query: path.to_string(),
+                headers: HeaderMap::new(),
+                body: Bytes::new(),
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+    }
+
+    fn accel_values(response: &ProxyResponse) -> Vec<&str> {
+        response
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("x-accel-buffering"))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
+    // An nginx in front of the router buffers a small SSE write on an HTTP/1.1 client
+    // connection (no first byte, no keep-alive pings), so a delivery-stream client such as
+    // the OpenCode plugin never receives a frame. `X-Accel-Buffering: no` turns that off per
+    // response without any nginx configuration.
+    #[tokio::test]
+    async fn proxy_to_backend_marks_an_sse_response_unbuffered_for_reverse_proxies() {
+        let response = proxy_get(
+            Some("text/event-stream"),
+            None,
+            "/api/proj-a/delivery/stream",
+        )
+        .await;
+        assert_eq!(accel_values(&response), vec!["no"]);
+    }
+
+    #[tokio::test]
+    async fn proxy_to_backend_keeps_a_backend_set_x_accel_buffering_instead_of_duplicating_it() {
+        let response = proxy_get(
+            Some("text/event-stream"),
+            Some(("x-accel-buffering", "no")),
+            "/api/proj-a/delivery/stream",
+        )
+        .await;
+        assert_eq!(accel_values(&response), vec!["no"]);
+    }
+
+    #[tokio::test]
+    async fn proxy_to_backend_leaves_a_buffered_response_without_x_accel_buffering() {
+        let response = proxy_get(Some("application/json"), None, "/api/agents").await;
+        assert!(accel_values(&response).is_empty());
     }
 }
