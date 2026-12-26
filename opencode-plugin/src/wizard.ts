@@ -28,20 +28,22 @@ export type Api = {
 
 const URL_PLACEHOLDER = "http://localhost:5454/conexus/mcp/<project>"
 
-const WAKE_QUESTION = {
-  title: "Wake this session when nobody is looking at it?",
-  options: [
-    {
-      title: "No (recommended)",
-      value: "off",
-      description: "CoNexus waits until you open this session in a TUI; nothing is sent to an idle session with no UI",
-    },
-    {
-      title: "Yes",
-      value: "on",
-      description: "CoNexus may send messages and tasks to an idle session even when no UI is attached",
-    },
-  ],
+// The explanation sits in an alert because a select row is clipped to the dialog width (20-30 characters of
+// description on a normal terminal) while an alert wraps its message.
+async function askWake(ui: Ui): Promise<boolean | undefined> {
+  await ui.alert({
+    title: "Wake when unattached",
+    message:
+      "Yes: CoNexus may send messages and tasks to an idle session even when no UI is attached.\n\nNo (recommended): CoNexus waits until you open this session in a TUI; nothing is sent to an idle session with no UI.",
+  })
+  const wake = await ui.select({
+    title: "Wake this session when nobody is looking at it?",
+    options: [
+      { title: "No (recommended)", value: "off" },
+      { title: "Yes", value: "on" },
+    ],
+  })
+  return wake === undefined ? undefined : wake === "on"
 }
 
 export async function runConnect(ui: Ui, api: Api, where: Where): Promise<void> {
@@ -84,9 +86,9 @@ async function connectWizard(ui: Ui, api: Api, where: Where, fixedScope: "sessio
   if (mcpUrl === undefined) return
   const token = await ui.prompt({ title: "Agent token", placeholder: "paste the agent's bearer token" })
   if (token === undefined) return
-  const wake = await ui.select(WAKE_QUESTION)
+  const wake = await askWake(ui)
   if (wake === undefined) return
-  const r = await api.connect({ ...where, scope, mcpUrl, token, wakeUnattached: wake === "on" })
+  const r = await api.connect({ ...where, scope, mcpUrl, token, wakeUnattached: wake })
   await report(ui, r, scope === "directory" ? "Connected: this folder uses the CoNexus agent." : "Connected: this session has its own CoNexus agent.")
 }
 
@@ -111,9 +113,9 @@ async function connectedMenu(ui: Ui, api: Api, where: Where, st: StateInfo): Pro
     if (token === undefined) return
     await report(ui, await api.update({ ...where, mcpUrl, token }), "Updated.")
   } else if (choice === "wake") {
-    const wake = await ui.select(WAKE_QUESTION)
+    const wake = await askWake(ui)
     if (wake === undefined) return
-    await report(ui, await api.update({ ...where, wakeUnattached: wake === "on" }), "Updated.")
+    await report(ui, await api.update({ ...where, wakeUnattached: wake }), "Updated.")
   } else if (choice === "disconnect") {
     const yes = await ui.confirm({ title: "Disconnect from CoNexus?", message: "This session stops receiving CoNexus deliveries and loses the CoNexus tools.", label: { confirm: "Disconnect", cancel: "Cancel" } })
     if (yes) await report(ui, await api.disconnect(where), "Disconnected.")
