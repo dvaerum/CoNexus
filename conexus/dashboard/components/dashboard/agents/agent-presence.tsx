@@ -3,7 +3,7 @@
 import * as React from "react"
 import { Shield, Cpu, Database, Terminal } from "lucide-react"
 import { cn } from "@/lib/utils"
-import type { AgentPresence } from "@/lib/api"
+import type { Agent, AgentPresence, PresenceSource } from "@/lib/api"
 
 /**
  * Presence vocabulary shared by the Agents desktop columns, the mobile
@@ -16,12 +16,11 @@ import type { AgentPresence } from "@/lib/api"
  * drifts because parity is enforced socially). One owner now; both
  * surfaces import it.
  *
- * Display label per presence state. `pending` (registered but never
- * connected) and `offline` (was connected, now down) both read as
- * "OFFLINE" — the distinction wasn't worth two look-alike badges, so it
- * collapses in the badge and dot; the never-connected case still gets its
- * own tooltip ("paste the snippet …") for the operator who hovers. The
- * `pending` KEY stays in the logic so that tooltip branch survives.
+ * Display label per presence state. `pending` (not seen since the backend
+ * started) and `offline` (seen, now unreachable) both read as "OFFLINE": presence
+ * is in memory, so after a restart every agent is `pending` until it
+ * reconnects, and the two cannot be told apart reliably. The tooltip says
+ * which one it is. The `pending` KEY stays in the logic for that.
  */
 export const PRESENCE_LABEL: Record<AgentPresence, string> = {
   online: "ONLINE",
@@ -47,27 +46,51 @@ export const PRESENCE_TONE: Record<AgentPresence, string> = {
   terminated: "bg-muted text-muted-foreground ring-1 ring-border",
 }
 
-/** Hover rationale for the presence badge. */
+/** How each presence source reads to an operator (ADR-0033). */
+export const PRESENCE_SOURCE_LABEL: Record<PresenceSource, string> = {
+  mcp_connection: "an open MCP connection",
+  mcp_recent: "a recent MCP request",
+  delivery: "its delivery runtime",
+}
+
+/** The sources an agent is reachable through right now, as sentences parts. */
+export function presenceViaLabels(agent: Pick<Agent, "presence">): string[] {
+  return (agent.presence?.via ?? []).map((s) => PRESENCE_SOURCE_LABEL[s] ?? s)
+}
+
+function formatSeen(iso: string | null | undefined): string {
+  if (!iso) return "unknown"
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
+}
+
+/** Hover rationale for the presence badge: says WHY, from the server's breakdown. */
 export function presenceTitle(
   presence: AgentPresence,
-  lastMcpConnection?: string | null,
+  agent: Pick<Agent, "presence" | "last_mcp_connection">,
 ): string {
+  const via = presenceViaLabels(agent)
+  const lastSeen = agent.presence?.last_seen ?? agent.last_mcp_connection
   switch (presence) {
     case "pending":
-      return "Registered but no MCP session yet. Paste the snippet into the user’s claude .mcp.json to bring this agent online."
+      return "Not seen since this project’s backend started. Paste the snippet into the user’s claude .mcp.json, or connect its delivery runtime, to bring this agent online."
     case "offline":
-      return `No live MCP stream. Last seen: ${lastMcpConnection ?? "unknown"}`
+      if (agent.presence?.paused && via.length > 0) {
+        return `Paused by the operator (Disconnect); still connected via ${via.join(", ")}. Reconnect to resume.`
+      }
+      return `Not connected. Last seen: ${formatSeen(lastSeen)}`
     case "online":
-      return "Live MCP stream attached."
+      return via.length > 0
+        ? `Online via ${via.join(", ")}.`
+        : "Connected."
     default:
       return "Soft-deleted via the Terminate action. Restore or Purge from the row actions."
   }
 }
 
-// Wave 7 PR 2: presence-driven dot. The legacy `Agent['status']`
-// values (running / pending / terminated / failed) were spawn-
-// lifecycle artefacts. The coordinator model surfaces live MCP
-// presence instead: see `agentPresence()` in `lib/api.ts`.
+// Presence-driven dot. The legacy `Agent['status']` values (running /
+// pending / terminated / failed) were spawn-lifecycle artefacts; the dot
+// follows `agentPresence()` in `lib/api/agents.ts` (ADR-0033).
 export const StatusDot = React.memo(function StatusDot({
   presence,
 }: {

@@ -13,6 +13,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { agentPresence } from "@/lib/api"
 import { useServerStore } from "@/lib/stores/server-store"
 import { useAllData, useAllDataStatus } from "@/lib/queries/all-data"
 
@@ -99,7 +100,7 @@ export function OverviewDashboard() {
     if (!data) {
       return {
         agentsTotal: 0,
-        agentsActive: 0,
+        agentsOnline: 0,
         tasksTotal: 0,
         tasksInProgress: 0,
         tasksCompleted: 0,
@@ -114,9 +115,7 @@ export function OverviewDashboard() {
     const context = (data.context ?? []) as Array<{ updated_at?: string }>
     const actions = (data.actions ?? []) as ActionRow[]
 
-    const agentsActive = agents.filter(
-      a => a.status === 'running' || a.status === 'pending',
-    ).length
+    const agentsOnline = agents.filter(a => agentPresence(a) === 'online').length
     const tasksInProgress = tasks.filter(t => t.status === 'in_progress').length
     const tasksCompleted = tasks.filter(t => t.status === 'completed').length
 
@@ -139,7 +138,7 @@ export function OverviewDashboard() {
 
     return {
       agentsTotal: agents.length,
-      agentsActive,
+      agentsOnline,
       tasksTotal: tasks.length,
       tasksInProgress,
       tasksCompleted,
@@ -226,7 +225,7 @@ export function OverviewDashboard() {
           title="Agents"
           icon={Cpu}
           primary={stats.agentsTotal}
-          sub={`${stats.agentsActive} active`}
+          sub={`${stats.agentsOnline} online`}
         />
         <StatCard
           title="Tasks"

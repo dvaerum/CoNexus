@@ -32,6 +32,8 @@ export {
   type Agent,
   type AgentDetails,
   type AgentPresence,
+  type AgentPresenceInfo,
+  type PresenceSource,
   type TransportStatus,
   agentPresence,
 } from './agents'

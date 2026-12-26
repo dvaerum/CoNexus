@@ -335,10 +335,9 @@ export function AgentsDashboard() {
     onReconnect: handleReconnectAgent,
   })
 
-  // Stats strip — Wave 7 PR 2: presence-driven counters. "Online"
-  // replaces the legacy "Running"; "Pending" now means "registered
-  // but no MCP session yet" (paste the snippet to bring it online);
-  // "Offline" replaces "Failed" (was previously connected).
+  // Stats strip: presence-driven counters (ADR-0033). "Online" is the
+  // backend's verdict across every transport; "Pending" means not seen
+  // since the backend started; "Offline" was seen, not connected now.
   const statsCards: StatsCardProps[] = [
     {
       icon: Users,
@@ -361,7 +360,7 @@ export function AgentsDashboard() {
       icon: Clock,
       label: 'Pending',
       value: stats.pending,
-      change: stats.pending > 0 ? 'Awaiting paste' : 'None',
+      change: stats.pending > 0 ? 'Not seen yet' : 'None',
       trend: 'neutral',
     },
     {

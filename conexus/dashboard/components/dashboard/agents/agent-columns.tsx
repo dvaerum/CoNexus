@@ -294,18 +294,13 @@ export function useAgentColumns(handlers: AgentRowHandlers): Column<Agent>[] {
           // the TASKS column. `gap-1` (not gap-2) is what lets the
           // common presence+transport pair share one line at w-44.
           <div className="flex flex-wrap items-center gap-1 min-w-0">
-            {/* Wave 7 PR 2 (coordinator transition): presence badge.
-                Derived from the `online` + `last_mcp_connection` fields
-                served by the backend (sourced from
-                `core/session_registry.py`) — NOT from the row's `status`
-                column, which used to be a spawn-lifecycle artefact
-                ('created' / 'pending' / 'failed') that's no longer
-                meaningful now conexus doesn't own the process.
-                `agentPresence()` collapses the inputs into a single
-                4-state enum the UI keys off of. */}
+            {/* Presence badge (ADR-0033): `online` is the backend's single
+                verdict across every transport; the tooltip says why.
+                `agentPresence()` collapses it with `last_mcp_connection` and
+                the row's `status` into the 4-state enum the UI keys off. */}
             <Badge
               variant="outline"
-              title={presenceTitle(presence, agent.last_mcp_connection)}
+              title={presenceTitle(presence, agent)}
               className={cn(
                 // `max-w-full`: a wrapping row still can't contain a
                 // SINGLE badge wider than the column, so cap each one
@@ -317,11 +312,10 @@ export function useAgentColumns(handlers: AgentRowHandlers): Column<Agent>[] {
             >
               {PRESENCE_LABEL[presence]}
             </Badge>
-            {/* ADR-0021: delivery transport_status — a DISTINCT axis from
-                the presence badge above (which is MCP-stream presence).
-                Rendered only when the delivery transport has reported for
-                this agent; null/absent renders nothing so the row stays
-                uncluttered for agents with no delivery transport. */}
+            {/* ADR-0021: what the delivery runtime reports it is doing. Not
+                presence: the backend sends it only while that runtime is
+                live (or `dead`), so it never contradicts the badge above.
+                Absent renders nothing. */}
             {transport && (
               <Badge
                 variant="outline"
